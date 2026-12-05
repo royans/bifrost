@@ -79,6 +79,12 @@ pub fn validate_metadata(metadata: &str) -> Result<(), ValidationError> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VersionInfo {
+    pub version: String,
+    pub git_sha: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegisterResponse {
     pub queue_id: String,
     pub pub_token: String,

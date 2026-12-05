@@ -8,6 +8,7 @@ use bifrost::publisher::{
     build_http_client, delete_queue, get_status, publish_event, register_queue,
 };
 use bifrost::subscriber::run_subscriber_with_shutdown;
+use bifrost::update_check::maybe_notify_update;
 use clap::{Parser, Subcommand};
 use std::fs;
 use std::io::Read;
@@ -397,6 +398,9 @@ async fn main() -> Result<()> {
             };
             let skip_tls = !verify_tls || insecure;
             let client = build_http_client(ca.as_deref(), skip_tls)?;
+            if !json {
+                maybe_notify_update(&client, &broker_url).await;
+            }
             let resp = publish_event(
                 &client,
                 &broker_url,
@@ -478,6 +482,10 @@ async fn main() -> Result<()> {
                 let toml_bytes = toml::to_string_pretty(&cfg)?.into_bytes();
                 write_secret_file(&sub_path, &toml_bytes)?;
                 eprintln!("Saved subscriber config to {}", sub_path.display());
+            }
+
+            if let Ok(client) = build_http_client(cfg.ca_cert.as_deref(), cfg.insecure) {
+                maybe_notify_update(&client, &cfg.broker_url).await;
             }
 
             let (tx, rx) = watch::channel(false);

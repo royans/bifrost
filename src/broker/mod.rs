@@ -4,7 +4,7 @@ pub mod router;
 use crate::config::{bifrost_dir, BrokerConfig};
 use crate::protocol::{
     validate_event_id, validate_metadata, validate_queue_id, PublishRequest, QueueStatusResponse,
-    RegisterResponse, WsClientMessage, DEFAULT_WAIT_TIMEOUT_MS, MAX_HTTP_BODY_BYTES,
+    RegisterResponse, VersionInfo, WsClientMessage, DEFAULT_WAIT_TIMEOUT_MS, MAX_HTTP_BODY_BYTES,
     MAX_RESPONSE_BYTES, MAX_WAIT_TIMEOUT_MS, MAX_WS_MESSAGE_BYTES,
 };
 use crate::ratelimit::{extract_client_ip, RateLimiter};
@@ -90,6 +90,7 @@ pub fn build_router(state: Arc<BrokerState>) -> Router {
     Router::new()
         .route("/", get(landing_page))
         .route("/healthz", get(healthz))
+        .route("/v1/version", get(version_info))
         .route("/v1/queues", post(register_queue))
         .route("/v1/queues/{queue_id}/publish", post(publish_event))
         .route("/v1/queues/{queue_id}/subscribe", get(subscribe_ws))
@@ -176,6 +177,22 @@ bifrost pub ping "hello" -w</code></pre>
 
 async fn healthz() -> &'static str {
     "ok\n"
+}
+
+async fn version_info(
+    State(state): State<Arc<BrokerState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let client_ip = extract_client_ip(peer.ip(), &headers, &state.trusted_proxies);
+    if !state.limiter.allow_http(client_ip) {
+        return (StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded\n").into_response();
+    }
+    Json(VersionInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        git_sha: env!("BIFROST_GIT_SHA").to_string(),
+    })
+    .into_response()
 }
 
 async fn register_queue(

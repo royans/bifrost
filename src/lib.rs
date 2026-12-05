@@ -7,3 +7,4 @@ pub mod publisher;
 pub mod ratelimit;
 pub mod subscriber;
 pub mod tls;
+pub mod update_check;
