@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Safe allowlisted remote command handler.
 # Never uses eval or sh -c on untrusted input.
-CMD=$(tr -d '\r\n' | xargs)
+CMD=$(tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 
 case "$CMD" in
   uptime)

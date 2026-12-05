@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch, Semaphore};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -45,6 +45,16 @@ fn truncate_utf8(bytes: &[u8], max_bytes: usize) -> String {
     let mut s = String::from_utf8_lossy(&bytes[..max_bytes]).into_owned();
     s.push_str("\n...[truncated]");
     s
+}
+
+async fn read_capped<R: AsyncRead + Unpin>(reader: Option<R>, max_bytes: usize) -> Vec<u8> {
+    let Some(r) = reader else {
+        return Vec::new();
+    };
+    let mut buf = Vec::with_capacity(max_bytes.min(8192));
+    let mut limited = r.take((max_bytes + 1) as u64);
+    let _ = limited.read_to_end(&mut buf).await;
+    buf
 }
 
 /// Execute an allowlisted local handler directly (NO shell interpolation).
@@ -113,12 +123,25 @@ pub async fn execute_handler(
         let _ = stdin.shutdown().await;
     }
 
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let max_out = cfg.max_output_bytes;
+
     let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(out)) => {
-            let code = out.status.code().unwrap_or(1);
-            let stdout = truncate_utf8(&out.stdout, cfg.max_output_bytes);
-            let stderr = truncate_utf8(&out.stderr, cfg.max_output_bytes);
+    let fut = async {
+        let (out_bytes, err_bytes, status_res) = tokio::join!(
+            read_capped(stdout_pipe, max_out),
+            read_capped(stderr_pipe, max_out),
+            child.wait()
+        );
+        status_res.map(|s| (s, out_bytes, err_bytes))
+    };
+
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(Ok((status, out_bytes, err_bytes))) => {
+            let code = status.code().unwrap_or(1);
+            let stdout = truncate_utf8(&out_bytes, max_out);
+            let stderr = truncate_utf8(&err_bytes, max_out);
             (code, stdout, stderr, false)
         }
         Ok(Err(e)) => (1, String::new(), format!("Handler wait error: {e}"), false),

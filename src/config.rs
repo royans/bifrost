@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub const DEFAULT_PORT: u16 = 9443;
 pub const DEFAULT_HOST: &str = "bifrost.flagthis.com";
@@ -79,15 +82,19 @@ pub fn write_secret_file(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         ensure_secure_dir(parent)?;
     }
-    let tmp_path = path.with_extension(format!("tmp.{}", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
     {
-        let mut file = fs::File::create(&tmp_path)
-            .with_context(|| format!("Failed to create temp file {}", tmp_path.display()))?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
+        let mut file = opts
+            .open(&tmp_path)
+            .with_context(|| format!("Failed to create temp file {}", tmp_path.display()))?;
         file.write_all(contents)?;
         file.sync_all()?;
     }
@@ -121,12 +128,14 @@ pub struct BrokerConfig {
     pub http_requests_per_ip_per_min: u32,
     pub max_ws_connections_per_ip: usize,
     pub max_total_ws_connections: usize,
+    pub max_tcp_connections: usize,
     pub max_subscribers_per_queue: usize,
     pub max_fanout_deliveries_per_min: u32,
     pub max_offline_events_per_queue: usize,
     pub offline_event_ttl_secs: u64,
     pub max_inflight_waits_per_queue: usize,
     pub idle_queue_ttl_secs: u64,
+    pub unused_queue_ttl_secs: u64,
 }
 
 impl Default for BrokerConfig {
@@ -149,12 +158,14 @@ impl Default for BrokerConfig {
             http_requests_per_ip_per_min: 120,
             max_ws_connections_per_ip: 20,
             max_total_ws_connections: 10_000,
+            max_tcp_connections: 12_000,
             max_subscribers_per_queue: 1000,
             max_fanout_deliveries_per_min: 10_000,
             max_offline_events_per_queue: 64,
             offline_event_ttl_secs: 300,
             max_inflight_waits_per_queue: 10,
             idle_queue_ttl_secs: 7 * 24 * 3600,
+            unused_queue_ttl_secs: 24 * 3600,
         }
     }
 }

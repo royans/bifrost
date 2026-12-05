@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt;
 
@@ -56,6 +56,7 @@ impl BrokerState {
             config.max_total_queues,
             config.max_queues_per_ip,
             config.idle_queue_ttl_secs,
+            config.unused_queue_ttl_secs,
         )?;
 
         let router = EventRouter::new(
@@ -409,6 +410,17 @@ async fn subscribe_ws(
         .on_upgrade(move |socket| handle_ws_connection(socket, state, queue_id, client_ip))
 }
 
+pub fn truncate_str_utf8(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut idx = max_bytes;
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    s.truncate(idx);
+}
+
 async fn handle_ws_connection(
     socket: WebSocket,
     state: Arc<BrokerState>,
@@ -439,7 +451,11 @@ async fn handle_ws_connection(
         }
     });
 
-    while let Some(Ok(msg)) = ws_rx.next().await {
+    loop {
+        let msg = match tokio::time::timeout(Duration::from_secs(60), ws_rx.next()).await {
+            Ok(Some(Ok(m))) => m,
+            _ => break,
+        };
         match msg {
             Message::Text(text) => {
                 if text.len() > MAX_WS_MESSAGE_BYTES {
@@ -453,12 +469,8 @@ async fn handle_ws_connection(
                     timed_out,
                 }) = serde_json::from_str::<WsClientMessage>(&text)
                 {
-                    if stdout.len() > MAX_RESPONSE_BYTES {
-                        stdout.truncate(MAX_RESPONSE_BYTES);
-                    }
-                    if stderr.len() > MAX_RESPONSE_BYTES {
-                        stderr.truncate(MAX_RESPONSE_BYTES);
-                    }
+                    truncate_str_utf8(&mut stdout, MAX_RESPONSE_BYTES);
+                    truncate_str_utf8(&mut stderr, MAX_RESPONSE_BYTES);
                     state.router.complete_wait(
                         &queue_id,
                         &correlation_id,
@@ -519,7 +531,7 @@ pub async fn run_broker_with_shutdown(
                     for evicted_id in cleanup_state.registry.evict_idle() {
                         cleanup_state.router.remove_queue(&evicted_id);
                     }
-                    cleanup_state.limiter.cleanup_stale(Duration::from_secs(3600));
+                    cleanup_state.limiter.cleanup_stale(Duration::from_secs(600));
                     let _ = cleanup_state.registry.flush_if_dirty();
                 }
                 _ = cleanup_shutdown.changed() => {
@@ -537,6 +549,8 @@ pub async fn run_broker_with_shutdown(
         tls_acceptor.is_some()
     );
 
+    let tcp_sem = Arc::new(Semaphore::new(config.max_tcp_connections.max(1)));
+
     loop {
         tokio::select! {
             accept_res = listener.accept() => {
@@ -547,9 +561,14 @@ pub async fn run_broker_with_shutdown(
                         continue;
                     }
                 };
+                let Ok(permit) = tcp_sem.clone().try_acquire_owned() else {
+                    drop(tcp_stream);
+                    continue;
+                };
                 let app_clone = app.clone();
                 let acceptor_clone = tls_acceptor.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let svc = app_clone.into_make_service_with_connect_info::<SocketAddr>();
                     let svc = svc.oneshot(peer_addr).await.unwrap();
                     let hyper_svc = TowerToHyperService::new(svc);
@@ -560,7 +579,12 @@ pub async fn run_broker_with_shutdown(
                         .header_read_timeout(Duration::from_secs(10));
 
                     if let Some(acceptor) = acceptor_clone {
-                        if let Ok(tls_stream) = acceptor.accept(tcp_stream).await {
+                        if let Ok(Ok(tls_stream)) = tokio::time::timeout(
+                            Duration::from_secs(10),
+                            acceptor.accept(tcp_stream),
+                        )
+                        .await
+                        {
                             let _ = builder
                                 .serve_connection_with_upgrades(TokioIo::new(tls_stream), hyper_svc)
                                 .await;

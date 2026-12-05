@@ -54,6 +54,7 @@ pub struct QueueRegistry {
     max_total_queues: usize,
     max_queues_per_ip: usize,
     idle_ttl_secs: u64,
+    unused_ttl_secs: u64,
     inner: Mutex<RegistryInner>,
 }
 
@@ -63,6 +64,7 @@ impl QueueRegistry {
         max_total_queues: usize,
         max_queues_per_ip: usize,
         idle_ttl_secs: u64,
+        unused_ttl_secs: u64,
     ) -> Result<Self> {
         let (salt, queues) = if path.exists() {
             let raw = fs::read_to_string(path)
@@ -88,6 +90,7 @@ impl QueueRegistry {
             max_total_queues,
             max_queues_per_ip,
             idle_ttl_secs,
+            unused_ttl_secs,
             inner: Mutex::new(RegistryInner {
                 salt,
                 queues,
@@ -185,12 +188,19 @@ impl QueueRegistry {
     }
 
     pub fn evict_idle(&self) -> Vec<String> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let now = now_unix_secs();
         let ttl = self.idle_ttl_secs;
+        let unused_ttl = self.unused_ttl_secs;
         let mut evicted = Vec::new();
         inner.queues.retain(|id, rec| {
-            let keep = now.saturating_sub(rec.last_active_at) < ttl;
+            let age = now.saturating_sub(rec.last_active_at);
+            let limit = if rec.last_active_at == rec.created_at {
+                unused_ttl
+            } else {
+                ttl
+            };
+            let keep = age < limit;
             if !keep {
                 evicted.push(id.clone());
             }

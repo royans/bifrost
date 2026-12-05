@@ -141,3 +141,38 @@ async fn landing_page_serves_repo_info_and_security_headers() {
     let html = String::from_utf8_lossy(&body);
     assert!(html.contains("https://github.com/royans/bifrost"));
 }
+
+#[test]
+fn utf8_truncation_never_panics_on_multibyte_boundary() {
+    let mut s = "🦀".repeat(20_000); // 80,000 bytes (4 bytes per char)
+    bifrost::broker::truncate_str_utf8(&mut s, 65_535);
+    assert!(s.len() <= 65_535);
+    assert!(s.is_char_boundary(s.len()));
+}
+
+#[tokio::test]
+async fn subscriber_caps_large_stdout_without_oom() {
+    let tmp = TempDir::new().unwrap();
+    let spam_script = tmp.path().join("spam.sh");
+    fs::write(
+        &spam_script,
+        "#!/usr/bin/env bash\nhead -c 262144 /dev/zero | tr '\\0' 'A'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&spam_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut handlers = BTreeMap::new();
+    handlers.insert("spam".to_string(), spam_script);
+    let cfg = SubscriberConfig {
+        handlers,
+        max_output_bytes: 1024,
+        timeout_secs: 5,
+        ..Default::default()
+    };
+    let (code, stdout, _, timed_out) =
+        execute_handler(&cfg, "q_1", "evt_1", "spam", "", 0, true).await;
+    assert!(code == 0 || code == 141);
+    assert!(!timed_out);
+    assert!(stdout.len() <= 1040);
+    assert!(stdout.ends_with("...[truncated]"));
+}

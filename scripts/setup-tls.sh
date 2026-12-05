@@ -58,15 +58,19 @@ fi
 
 BIFROST_DIR="$TARGET_HOME/.bifrost"
 TLS_DIR="$BIFROST_DIR/tls"
+if [ -L "$BIFROST_DIR" ] || [ -L "$TLS_DIR" ]; then
+    echo "Error: Refusing to operate on symlinked $BIFROST_DIR or $TLS_DIR" >&2
+    exit 1
+fi
 mkdir -p "$TLS_DIR"
 
-cp "$LIVE_DIR/fullchain.pem" "$TLS_DIR/cert.pem"
-cp "$LIVE_DIR/privkey.pem" "$TLS_DIR/key.pem"
+rm -f "$TLS_DIR/cert.pem" "$TLS_DIR/key.pem"
+install -o "$TARGET_USER" -g "$TARGET_USER" -m 0600 "$LIVE_DIR/fullchain.pem" "$TLS_DIR/cert.pem"
+install -o "$TARGET_USER" -g "$TARGET_USER" -m 0600 "$LIVE_DIR/privkey.pem" "$TLS_DIR/key.pem"
 
 # Ensure non-root service user owns ~/.bifrost and can read the certs
-chown -R "$TARGET_USER:$TARGET_USER" "$BIFROST_DIR"
+chown "$TARGET_USER:$TARGET_USER" "$BIFROST_DIR" "$TLS_DIR"
 chmod 0700 "$BIFROST_DIR" "$TLS_DIR"
-chmod 0600 "$TLS_DIR/cert.pem" "$TLS_DIR/key.pem"
 
 BROKER_TOML="$BIFROST_DIR/broker.toml"
 if [ ! -f "$BROKER_TOML" ]; then

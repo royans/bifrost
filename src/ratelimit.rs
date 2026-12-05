@@ -131,9 +131,18 @@ impl RateLimiter {
         }
     }
 
+    const MAX_IP_BUCKETS: usize = 100_000;
+
     pub fn allow_http(&self, ip: IpAddr) -> bool {
         let bucket_ip = normalize_ip_bucket(ip);
-        let mut map = self.http_per_ip.lock().unwrap();
+        let mut map = self.http_per_ip.lock().unwrap_or_else(|e| e.into_inner());
+        if !map.contains_key(&bucket_ip) && map.len() >= Self::MAX_IP_BUCKETS {
+            let now = Instant::now();
+            map.retain(|_, b| now.duration_since(b.last_refill) < Duration::from_secs(300));
+            if map.len() >= Self::MAX_IP_BUCKETS {
+                return false;
+            }
+        }
         let bucket = map
             .entry(bucket_ip)
             .or_insert_with(|| TokenBucket::new(self.http_cap, self.http_refill));
@@ -142,7 +151,14 @@ impl RateLimiter {
 
     pub fn allow_register(&self, ip: IpAddr) -> bool {
         let bucket_ip = normalize_ip_bucket(ip);
-        let mut map = self.reg_per_ip.lock().unwrap();
+        let mut map = self.reg_per_ip.lock().unwrap_or_else(|e| e.into_inner());
+        if !map.contains_key(&bucket_ip) && map.len() >= Self::MAX_IP_BUCKETS {
+            let now = Instant::now();
+            map.retain(|_, b| now.duration_since(b.last_refill) < Duration::from_secs(300));
+            if map.len() >= Self::MAX_IP_BUCKETS {
+                return false;
+            }
+        }
         let bucket = map
             .entry(bucket_ip)
             .or_insert_with(|| TokenBucket::new(self.reg_cap, self.reg_refill));
