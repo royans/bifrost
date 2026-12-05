@@ -36,8 +36,8 @@ if [ -z "$BIN" ] || ! "$BIN" sub --help 2>&1 | grep -q -- "--event-log" || [ "$R
 fi
 
 WORK_DIR="$(mktemp -d)"
-export BIFROST_HOME="$WORK_DIR/home"
-mkdir -p "$BIFROST_HOME"
+BIFROST_DIR="${BIFROST_HOME:-$HOME/.bifrost}"
+QUEUE_DIR="$BIFROST_DIR/queue"
 SUB_LOG="$WORK_DIR/sub.log"
 : > "$SUB_LOG"
 
@@ -53,14 +53,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
-REG_JSON=$("$BIN" register -b "$BROKER_URL" --json)
+REG_JSON=$("$BIN" register -b "$BROKER_URL" --no-save --json)
 QID=$(echo "$REG_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['queue_id'])")
 PUB_TOK=$(echo "$REG_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['pub_token'])")
 SUB_TOK=$(echo "$REG_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['sub_token'])")
 
-# Activate the queue handler config from templates/command.queue.template
-mkdir -p "$BIFROST_HOME/queue"
-cp "$REPO_DIR/templates/command.queue.template" "$BIFROST_HOME/queue/command.queue"
+# Install templates into ~/.bifrost/queue/ and activate command.queue if not present
+mkdir -p "$QUEUE_DIR"
+chmod 0700 "$BIFROST_DIR" "$QUEUE_DIR"
+cp "$REPO_DIR"/templates/*.queue.template "$QUEUE_DIR/"
+if [ ! -f "$QUEUE_DIR/command.queue" ]; then
+    cp "$REPO_DIR/templates/command.queue.template" "$QUEUE_DIR/command.queue"
+fi
 
 printf 'MAGENTA|[%s] ● SUBSCRIBER connecting (%s)\n' "$(date '+%H:%M:%S.%3N')" "$QID" >> "$SUB_LOG"
 printf 'CYAN|[%s] ● CONFIG ~/.bifrost/queue/command.queue\n' "$(date '+%H:%M:%S.%3N')" >> "$SUB_LOG"
@@ -87,10 +91,18 @@ if [ "$CONNECTED" -ne 1 ]; then
 fi
 printf 'GREEN|[%s] ● ONLINE listening...\n' "$(date '+%H:%M:%S.%3N')" >> "$SUB_LOG"
 
-python3 /dev/fd/3 "$BIN" "$BROKER_URL" "$QID" "$PUB_TOK" "$SUB_LOG" 3<<'PY'
-import curses, datetime, os, subprocess, sys, time
+python3 /dev/fd/3 "$BIN" "$BROKER_URL" "$QID" "$PUB_TOK" "$SUB_LOG" "$QUEUE_DIR/command.queue" 3<<'PY'
+import curses, datetime, os, subprocess, sys, time, tomllib
 
-bin_path, broker, qid, pub_tok, sub_log = sys.argv[1:6]
+bin_path, broker, qid, pub_tok, sub_log, queue_cfg_path = sys.argv[1:7]
+
+def allowed_cmds():
+    try:
+        with open(queue_cfg_path, "rb") as f:
+            data = tomllib.load(f)
+        return ", ".join(sorted(data.get("commands", {}).keys()))
+    except Exception:
+        return "uptime, date, uname, freemem, disk, hostname, whoami"
 
 def ts():
     return datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
@@ -129,7 +141,7 @@ if not (sys.stdin.isatty() and sys.stdout.isatty()):
             pub_lines.append(("CYAN", f"[{ts()}] Bye."))
             break
         if cmd == "help":
-            pub_lines.append(("CYAN", "Allowed: uptime, date, freemem, disk, hostname, whoami | help, clear, exit"))
+            pub_lines.append(("CYAN", f"Allowed: {allowed_cmds()} | help, clear, exit"))
             continue
         pub_lines.append(("YELLOW", f"[{ts()}] bifrost> {cmd}"))
         rc, lines = run_cmd(cmd)
@@ -171,7 +183,7 @@ def main(stdscr):
     stdscr.timeout(200)
     pub_lines = [
         ("MAGENTA", f"[{ts()}] ● LIMITED REMOTE SHELL"),
-        ("CYAN", "Allowed: uptime, date, uname, freemem, disk, hostname, whoami"),
+        ("CYAN", f"Allowed: {allowed_cmds()}"),
         ("DIM", "Local: help, clear, exit (Up/Down for history)"),
     ]
     buf, history, hist_idx = "", [], -1
@@ -218,7 +230,7 @@ def main(stdscr):
             elif cmd == "clear":
                 pub_lines.clear()
             elif cmd == "help":
-                pub_lines.append(("CYAN", "Allowed: uptime, date, freemem, disk, hostname, whoami"))
+                pub_lines.append(("CYAN", f"Allowed: {allowed_cmds()}"))
             else:
                 pub_lines.append(("YELLOW", f"[{ts()}] bifrost> {cmd}"))
                 rc, lines = run_cmd(cmd)
