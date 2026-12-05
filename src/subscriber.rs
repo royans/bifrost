@@ -193,13 +193,26 @@ pub async fn run_subscriber_with_shutdown(
                 backoff.reset();
 
                 let (mut ws_tx, mut ws_rx) = ws_stream.split();
-                let (out_tx, mut out_rx) = mpsc::channel::<WsClientMessage>(64);
+                enum Outgoing {
+                    Json(WsClientMessage),
+                    Pong(bytes::Bytes),
+                }
+                let (out_tx, mut out_rx) = mpsc::channel::<Outgoing>(64);
 
                 let writer = tokio::spawn(async move {
-                    while let Some(msg) = out_rx.recv().await {
-                        if let Ok(json) = serde_json::to_string(&msg) {
-                            if ws_tx.send(Message::Text(json.into())).await.is_err() {
-                                break;
+                    while let Some(item) = out_rx.recv().await {
+                        match item {
+                            Outgoing::Json(msg) => {
+                                if let Ok(json) = serde_json::to_string(&msg) {
+                                    if ws_tx.send(Message::Text(json.into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            Outgoing::Pong(payload) => {
+                                if ws_tx.send(Message::Pong(payload)).await.is_err() {
+                                    break;
+                                }
                             }
                         }
                     }
@@ -207,7 +220,14 @@ pub async fn run_subscriber_with_shutdown(
 
                 loop {
                     tokio::select! {
-                        msg_opt = ws_rx.next() => {
+                        read_res = tokio::time::timeout(Duration::from_secs(65), ws_rx.next()) => {
+                            let msg_opt = match read_res {
+                                Ok(v) => v,
+                                Err(_) => {
+                                    tracing::warn!("WebSocket idle timeout (65s); reconnecting");
+                                    break;
+                                }
+                            };
                             match msg_opt {
                                 Some(Ok(Message::Text(text))) => {
                                     if let Ok(WsServerMessage::Event {
@@ -234,16 +254,19 @@ pub async fn run_subscriber_with_shutdown(
                                             ).await;
 
                                             if reply_expected {
-                                                let _ = out_c.send(WsClientMessage::Response {
+                                                let _ = out_c.send(Outgoing::Json(WsClientMessage::Response {
                                                     correlation_id,
                                                     exit_code,
                                                     stdout,
                                                     stderr,
                                                     timed_out,
-                                                }).await;
+                                                })).await;
                                             }
                                         });
                                     }
+                                }
+                                Some(Ok(Message::Ping(payload))) => {
+                                    let _ = out_tx.try_send(Outgoing::Pong(payload));
                                 }
                                 Some(Ok(Message::Close(_))) | None => break,
                                 Some(Err(e)) => {
