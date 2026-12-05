@@ -113,14 +113,14 @@ flowchart LR
 
 ### 1. Run the Cloud Broker
 ```bash
-bifrost broker --listen 0.0.0.0:8443 --self-signed
+bifrost broker --listen 0.0.0.0:9443 --self-signed
 # Or behind Caddy/Nginx:
-bifrost broker --listen 127.0.0.1:8443 --plain-http --trusted-proxies 127.0.0.1/32
+bifrost broker --listen 127.0.0.1:9443 --plain-http --trusted-proxies 127.0.0.1/32
 ```
 
 ### 2. Register a Queue (Publisher or Setup)
 ```bash
-bifrost register --broker https://bifrost.example.com:8443 --name my-deploy
+bifrost register --broker https://bifrost.example.com:9443 --name my-deploy
 # Prints queue_id, pub_token, sub_token and optionally saves pub profile to ~/.bifrost/publisher.toml
 ```
 
@@ -130,7 +130,7 @@ bifrost register --broker https://bifrost.example.com:8443 --name my-deploy
 bifrost sub
 
 # Or quick one-liner with a single handler script:
-bifrost sub --broker https://bifrost.example.com:8443 \
+bifrost sub --broker https://bifrost.example.com:9443 \
   --queue q_7f9a... --token sub_... \
   --handler deploy=/opt/scripts/deploy.sh \
   --handler ping=/opt/scripts/ping.sh

@@ -50,7 +50,7 @@ uptime = ["uptime"]
 date   = ["date"]
 uname  = ["uname", "-a"]
 ```
-*(Add any new command like `uname = ["uname", "-a"]` to `~/.bifrost/queue/command.queue` — it's executed directly without `sh -c`.)*
+*(Add any new command like `uname = ["uname", "-a"]` to `~/.bifrost/queue/command.queue` — it's executed directly without `sh -c`. `ping` is also built in and always returns `pong`.)*
 
 ## Demo: Remote Command Bridge
 
