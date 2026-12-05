@@ -21,7 +21,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::Builder as HyperBuilder;
 use hyper_util::service::TowerToHyperService;
 use ipnet::IpNet;
-use registry::{QueueRegistry, RegisterError};
+use registry::{QueueRegistry, RegisterError, VerifyResult};
 use router::{DispatchError, EventRouter, SubscriberResponse};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -218,26 +218,36 @@ async fn register_queue(
     }
 
     match state.registry.create_queue(client_ip) {
-        Ok((queue_id, pub_token, sub_token)) => (
-            StatusCode::CREATED,
-            Json(RegisterResponse {
-                queue_id,
-                pub_token,
-                sub_token,
-            }),
-        )
-            .into_response(),
-        Err(RegisterError::IpQuotaExceeded) => (
-            StatusCode::TOO_MANY_REQUESTS,
-            "Per-IP queue quota exceeded\n",
-        )
-            .into_response(),
+        Ok((queue_id, pub_token, sub_token, evicted)) => {
+            for old_id in evicted {
+                state.router.remove_queue(&old_id);
+            }
+            (
+                StatusCode::CREATED,
+                Json(RegisterResponse {
+                    queue_id,
+                    pub_token,
+                    sub_token,
+                }),
+            )
+                .into_response()
+        }
         Err(RegisterError::GlobalQuotaExceeded) => (
             StatusCode::SERVICE_UNAVAILABLE,
             "Global queue capacity reached\n",
         )
             .into_response(),
     }
+}
+
+fn queue_not_found_response(queue_id: &str) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        format!(
+            "Queue '{queue_id}' not found (it may have expired, been deleted, or been evicted by per-IP queue limits). Run 'bifrost register' to create a new queue.\n"
+        ),
+    )
+        .into_response()
 }
 
 async fn publish_event(
@@ -264,8 +274,12 @@ async fn publish_event(
     let Some(token) = extract_bearer(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Missing Bearer token\n").into_response();
     };
-    if state.registry.verify_pub(&queue_id, token).is_none() {
-        return (StatusCode::UNAUTHORIZED, "Invalid queue_id or pub_token\n").into_response();
+    match state.registry.verify_pub(&queue_id, token) {
+        VerifyResult::Valid(_) => {}
+        VerifyResult::QueueNotFound => return queue_not_found_response(&queue_id),
+        VerifyResult::InvalidToken => {
+            return (StatusCode::UNAUTHORIZED, "Invalid pub_token\n").into_response()
+        }
     }
 
     if !state.limiter.allow_event(&queue_id) {
@@ -345,8 +359,12 @@ async fn queue_status(
     let Some(token) = extract_bearer(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Missing Bearer token\n").into_response();
     };
-    let Some(rec) = state.registry.verify_either(&queue_id, token) else {
-        return (StatusCode::UNAUTHORIZED, "Invalid credentials\n").into_response();
+    let rec = match state.registry.verify_either(&queue_id, token) {
+        VerifyResult::Valid(r) => r,
+        VerifyResult::QueueNotFound => return queue_not_found_response(&queue_id),
+        VerifyResult::InvalidToken => {
+            return (StatusCode::UNAUTHORIZED, "Invalid credentials\n").into_response()
+        }
     };
 
     let (online_subscribers, buffered_events, inflight_waits) = state.router.queue_stats(&queue_id);
@@ -379,11 +397,14 @@ async fn delete_queue(
     };
 
     match state.registry.delete_queue(&queue_id, token) {
-        Some(true) => {
+        VerifyResult::Valid(_) => {
             state.router.remove_queue(&queue_id);
             StatusCode::NO_CONTENT.into_response()
         }
-        _ => (StatusCode::UNAUTHORIZED, "Invalid queue_id or pub_token\n").into_response(),
+        VerifyResult::QueueNotFound => queue_not_found_response(&queue_id),
+        VerifyResult::InvalidToken => {
+            (StatusCode::UNAUTHORIZED, "Invalid pub_token\n").into_response()
+        }
     }
 }
 
@@ -404,8 +425,12 @@ async fn subscribe_ws(
     let Some(token) = extract_bearer(&headers) else {
         return (StatusCode::UNAUTHORIZED, "Missing Bearer token\n").into_response();
     };
-    if state.registry.verify_sub(&queue_id, token).is_none() {
-        return (StatusCode::UNAUTHORIZED, "Invalid queue_id or sub_token\n").into_response();
+    match state.registry.verify_sub(&queue_id, token) {
+        VerifyResult::Valid(_) => {}
+        VerifyResult::QueueNotFound => return queue_not_found_response(&queue_id),
+        VerifyResult::InvalidToken => {
+            return (StatusCode::UNAUTHORIZED, "Invalid sub_token\n").into_response()
+        }
     }
     if state.router.online_subscriber_count(&queue_id) >= state.config.max_subscribers_per_queue {
         return (

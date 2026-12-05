@@ -35,6 +35,7 @@ async fn per_ip_queue_quota_and_channel_rate_limit() {
     let tmp = TempDir::new().unwrap();
     let cfg = BrokerConfig {
         max_queues_per_ip: 2,
+        registrations_per_ip_per_hour: 3,
         events_per_channel_per_min: 1,
         events_burst: 2,
         ..Default::default()
@@ -43,8 +44,8 @@ async fn per_ip_queue_quota_and_channel_rate_limit() {
     let app = build_router(state);
     let peer: SocketAddr = "10.0.0.5:12345".parse().unwrap();
 
-    let mut reg_ok = None;
-    for i in 0..3 {
+    let mut regs = Vec::new();
+    for i in 0..4 {
         let mut req = Request::builder()
             .method("POST")
             .uri("/v1/queues")
@@ -52,20 +53,29 @@ async fn per_ip_queue_quota_and_channel_rate_limit() {
             .unwrap();
         req.extensions_mut().insert(ConnectInfo(peer));
         let resp = app.clone().oneshot(req).await.unwrap();
-        if i < 2 {
+        if i < 3 {
             assert_eq!(resp.status(), StatusCode::CREATED);
-            if reg_ok.is_none() {
-                let b = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
-                reg_ok = Some(
-                    serde_json::from_slice::<bifrost::protocol::RegisterResponse>(&b).unwrap(),
-                );
-            }
+            let b = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            regs.push(serde_json::from_slice::<bifrost::protocol::RegisterResponse>(&b).unwrap());
         } else {
+            // 4th registration hits hourly limit
             assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
         }
     }
 
-    let reg = reg_ok.unwrap();
+    // 1st queue was evicted when 3rd was created -> publishing to it returns 404
+    let mut req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/queues/{}/publish", regs[0].queue_id))
+        .header("authorization", format!("Bearer {}", regs[0].pub_token))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"event_id":"ping","metadata":"ok"}"#))
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(peer));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let reg = &regs[2];
     // Burst of 2 events allowed, 3rd returns 429
     for i in 0..3 {
         let mut req = Request::builder()

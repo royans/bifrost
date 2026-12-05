@@ -152,7 +152,7 @@ impl Default for BrokerConfig {
             registration_key: None,
             max_total_queues: 10_000,
             max_queues_per_ip: 5,
-            registrations_per_ip_per_hour: 10,
+            registrations_per_ip_per_hour: 5,
             events_per_channel_per_min: 60,
             events_burst: 10,
             http_requests_per_ip_per_min: 120,
