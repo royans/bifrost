@@ -14,4 +14,4 @@
 ## 3. Public Broker DoS & Abuse Controls
 - **Per-IP Quotas**: `max_queues_per_ip`, `registrations_per_ip_per_hour`, `http_requests_per_ip_per_min`, `max_ws_connections_per_ip`. IPv6 addresses are normalized to `/64` prefixes.
 - **Trusted-Proxy IP Extraction**: `X-Forwarded-For` / `CF-Connecting-IP` are ignored unless the TCP peer IP matches `trusted_proxies` CIDRs.
-- **Per-Channel & Global Caps**: Token bucket per queue (`events_per_channel_per_min` + `events_burst`), `max_total_queues`, `idle_queue_ttl_secs`, and `4 KB` HTTP body / `128 KB` WS frame limits.
+- **Per-Channel & Global Caps**: Token bucket per queue (`events_per_channel_per_min` + `events_burst`), fan-out amplification cap (`max_fanout_deliveries_per_min`, `max_subscribers_per_queue`), `max_total_ws_connections`, `max_total_queues`, `idle_queue_ttl_secs`, and `4 KB` HTTP body / `128 KB` WS frame limits.

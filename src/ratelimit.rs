@@ -3,6 +3,7 @@ use http::HeaderMap;
 use ipnet::IpNet;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -83,7 +84,9 @@ pub struct RateLimiter {
     http_per_ip: Mutex<HashMap<IpAddr, TokenBucket>>,
     reg_per_ip: Mutex<HashMap<IpAddr, TokenBucket>>,
     events_per_queue: Mutex<HashMap<String, TokenBucket>>,
+    fanout_per_queue: Mutex<HashMap<String, TokenBucket>>,
     ws_per_ip: Mutex<HashMap<IpAddr, usize>>,
+    total_ws: AtomicUsize,
 
     http_cap: f64,
     http_refill: f64,
@@ -91,29 +94,40 @@ pub struct RateLimiter {
     reg_refill: f64,
     event_cap: f64,
     event_refill: f64,
+    fanout_cap: f64,
+    fanout_refill: f64,
     max_ws_per_ip: usize,
+    max_total_ws: usize,
 }
 
 impl RateLimiter {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         http_per_min: u32,
         reg_per_hour: u32,
         events_per_min: u32,
         events_burst: u32,
         max_ws_per_ip: usize,
+        max_total_ws: usize,
+        fanout_per_min: u32,
     ) -> Self {
         Self {
             http_per_ip: Mutex::new(HashMap::new()),
             reg_per_ip: Mutex::new(HashMap::new()),
             events_per_queue: Mutex::new(HashMap::new()),
+            fanout_per_queue: Mutex::new(HashMap::new()),
             ws_per_ip: Mutex::new(HashMap::new()),
+            total_ws: AtomicUsize::new(0),
             http_cap: http_per_min.max(1) as f64,
             http_refill: (http_per_min.max(1) as f64) / 60.0,
             reg_cap: reg_per_hour.max(1) as f64,
             reg_refill: (reg_per_hour.max(1) as f64) / 3600.0,
             event_cap: events_burst.max(1) as f64,
             event_refill: (events_per_min.max(1) as f64) / 60.0,
+            fanout_cap: fanout_per_min.max(1) as f64,
+            fanout_refill: (fanout_per_min.max(1) as f64) / 60.0,
             max_ws_per_ip,
+            max_total_ws,
         }
     }
 
@@ -143,11 +157,25 @@ impl RateLimiter {
         bucket.try_consume(1.0)
     }
 
+    pub fn allow_fanout(&self, queue_id: &str, deliveries: usize) -> bool {
+        let mut map = self.fanout_per_queue.lock().unwrap();
+        let bucket = map
+            .entry(queue_id.to_string())
+            .or_insert_with(|| TokenBucket::new(self.fanout_cap, self.fanout_refill));
+        bucket.try_consume((deliveries.max(1) as f64).min(self.fanout_cap))
+    }
+
     pub fn acquire_ws(&self, ip: IpAddr) -> bool {
+        let prev = self.total_ws.fetch_add(1, Ordering::Relaxed);
+        if prev >= self.max_total_ws {
+            self.total_ws.fetch_sub(1, Ordering::Relaxed);
+            return false;
+        }
         let bucket_ip = normalize_ip_bucket(ip);
         let mut map = self.ws_per_ip.lock().unwrap();
         let count = map.entry(bucket_ip).or_insert(0);
         if *count >= self.max_ws_per_ip {
+            self.total_ws.fetch_sub(1, Ordering::Relaxed);
             return false;
         }
         *count += 1;
@@ -155,6 +183,7 @@ impl RateLimiter {
     }
 
     pub fn release_ws(&self, ip: IpAddr) {
+        self.total_ws.fetch_sub(1, Ordering::Relaxed);
         let bucket_ip = normalize_ip_bucket(ip);
         let mut map = self.ws_per_ip.lock().unwrap();
         if let Some(count) = map.get_mut(&bucket_ip) {
@@ -177,6 +206,10 @@ impl RateLimiter {
             .unwrap()
             .retain(|_, b| now.duration_since(b.last_refill) < max_idle);
         self.events_per_queue
+            .lock()
+            .unwrap()
+            .retain(|_, b| now.duration_since(b.last_refill) < max_idle);
+        self.fanout_per_queue
             .lock()
             .unwrap()
             .retain(|_, b| now.duration_since(b.last_refill) < max_idle);

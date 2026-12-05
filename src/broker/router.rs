@@ -3,7 +3,7 @@ use crate::broker::registry::now_unix_secs;
 use crate::protocol::{PublishResponse, WsServerMessage};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
@@ -19,18 +19,17 @@ pub struct SubscriberResponse {
 
 struct SubscriberConn {
     id: u64,
-    tx: mpsc::Sender<WsServerMessage>,
+    tx: mpsc::Sender<Arc<String>>,
 }
 
 struct BufferedEvent {
-    msg: WsServerMessage,
+    payload: Arc<String>,
     expires_at: Instant,
 }
 
 #[derive(Default)]
 struct QueueRuntime {
     subscribers: Vec<SubscriberConn>,
-    rr_index: usize,
     offline_buffer: VecDeque<BufferedEvent>,
     pending_waits: HashMap<String, oneshot::Sender<SubscriberResponse>>,
 }
@@ -38,6 +37,7 @@ struct QueueRuntime {
 #[derive(Debug)]
 pub enum DispatchError {
     NoSubscriberOnline,
+    WaitNotAllowedInBroadcast,
     TooManyInflightWaits,
     SubscriberTimeout,
     SubscriberDisconnected,
@@ -49,6 +49,7 @@ pub struct EventRouter {
     max_offline_events: usize,
     offline_ttl: Duration,
     max_inflight_waits: usize,
+    max_subscribers_per_queue: usize,
 }
 
 impl EventRouter {
@@ -56,6 +57,7 @@ impl EventRouter {
         max_offline_events: usize,
         offline_ttl_secs: u64,
         max_inflight_waits: usize,
+        max_subscribers_per_queue: usize,
     ) -> Self {
         Self {
             queues: Mutex::new(HashMap::new()),
@@ -63,26 +65,33 @@ impl EventRouter {
             max_offline_events,
             offline_ttl: Duration::from_secs(offline_ttl_secs),
             max_inflight_waits,
+            max_subscribers_per_queue,
         }
     }
 
-    pub fn register_subscriber(&self, queue_id: &str) -> (u64, mpsc::Receiver<WsServerMessage>) {
-        let sub_id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_CAP);
-
+    pub fn register_subscriber(
+        &self,
+        queue_id: &str,
+    ) -> Option<(u64, mpsc::Receiver<Arc<String>>)> {
         let mut map = self.queues.lock().unwrap();
         let rt = map.entry(queue_id.to_string()).or_default();
+        if rt.subscribers.len() >= self.max_subscribers_per_queue {
+            return None;
+        }
+
+        let sub_id = self.next_sub_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel(SUBSCRIBER_CHANNEL_CAP);
 
         // Flush non-expired offline events to this newly connected subscriber
         let now = Instant::now();
         while let Some(ev) = rt.offline_buffer.pop_front() {
             if ev.expires_at > now {
-                let _ = tx.try_send(ev.msg);
+                let _ = tx.try_send(ev.payload);
             }
         }
 
         rt.subscribers.push(SubscriberConn { id: sub_id, tx });
-        (sub_id, rx)
+        Some((sub_id, rx))
     }
 
     pub fn unregister_subscriber(&self, queue_id: &str, sub_id: u64) {
@@ -90,6 +99,11 @@ impl EventRouter {
         if let Some(rt) = map.get_mut(queue_id) {
             rt.subscribers.retain(|s| s.id != sub_id);
         }
+    }
+
+    pub fn online_subscriber_count(&self, queue_id: &str) -> usize {
+        let map = self.queues.lock().unwrap();
+        map.get(queue_id).map_or(0, |rt| rt.subscribers.len())
     }
 
     pub fn queue_stats(&self, queue_id: &str) -> (usize, usize, usize) {
@@ -144,14 +158,22 @@ impl EventRouter {
             reply_expected: wait,
             published_at: now_unix_secs(),
         };
+        let payload = Arc::new(serde_json::to_string(&msg).unwrap_or_default());
 
         if !wait {
             let mut map = self.queues.lock().unwrap();
             let rt = map.entry(queue_id.to_string()).or_default();
-            if Self::try_send_round_robin(rt, msg.clone()) {
+            if !rt.subscribers.is_empty() {
+                let mut delivered = 0usize;
+                for sub in &rt.subscribers {
+                    if sub.tx.try_send(Arc::clone(&payload)).is_ok() {
+                        delivered += 1;
+                    }
+                }
                 return Ok(PublishResponse {
                     accepted: true,
                     correlation_id,
+                    delivered_to: Some(delivered),
                     exit_code: None,
                     stdout: None,
                     stderr: None,
@@ -172,13 +194,14 @@ impl EventRouter {
                     rt.offline_buffer.pop_front();
                 }
                 rt.offline_buffer.push_back(BufferedEvent {
-                    msg,
+                    payload,
                     expires_at: now + self.offline_ttl,
                 });
             }
             return Ok(PublishResponse {
                 accepted: true,
                 correlation_id,
+                delivered_to: Some(0),
                 exit_code: None,
                 stdout: None,
                 stderr: None,
@@ -186,19 +209,22 @@ impl EventRouter {
             });
         }
 
-        // Synchronous --wait path
+        // Synchronous --wait path (only allowed when exactly 1 subscriber is connected)
         let rx = {
             let mut map = self.queues.lock().unwrap();
             let rt = map.entry(queue_id.to_string()).or_default();
             if rt.subscribers.is_empty() {
                 return Err(DispatchError::NoSubscriberOnline);
             }
+            if rt.subscribers.len() > 1 {
+                return Err(DispatchError::WaitNotAllowedInBroadcast);
+            }
             if rt.pending_waits.len() >= self.max_inflight_waits {
                 return Err(DispatchError::TooManyInflightWaits);
             }
             let (tx, rx) = oneshot::channel();
             rt.pending_waits.insert(correlation_id.clone(), tx);
-            if !Self::try_send_round_robin(rt, msg) {
+            if rt.subscribers[0].tx.try_send(payload).is_err() {
                 rt.pending_waits.remove(&correlation_id);
                 return Err(DispatchError::NoSubscriberOnline);
             }
@@ -209,6 +235,7 @@ impl EventRouter {
             Ok(Ok(resp)) => Ok(PublishResponse {
                 accepted: true,
                 correlation_id,
+                delivered_to: Some(1),
                 exit_code: Some(resp.exit_code),
                 stdout: Some(resp.stdout),
                 stderr: Some(resp.stderr),
@@ -229,21 +256,5 @@ impl EventRouter {
                 Err(DispatchError::SubscriberTimeout)
             }
         }
-    }
-
-    fn try_send_round_robin(rt: &mut QueueRuntime, msg: WsServerMessage) -> bool {
-        let len = rt.subscribers.len();
-        if len == 0 {
-            return false;
-        }
-        let start = rt.rr_index % len;
-        for offset in 0..len {
-            let idx = (start + offset) % len;
-            if rt.subscribers[idx].tx.try_send(msg.clone()).is_ok() {
-                rt.rr_index = (idx + 1) % len;
-                return true;
-            }
-        }
-        false
     }
 }

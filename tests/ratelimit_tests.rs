@@ -84,3 +84,11 @@ async fn per_ip_queue_quota_and_channel_rate_limit() {
         }
     }
 }
+
+#[test]
+fn max_subscribers_per_queue_enforced() {
+    let router = bifrost::broker::router::EventRouter::new(10, 60, 5, 2);
+    assert!(router.register_subscriber("q_1").is_some());
+    assert!(router.register_subscriber("q_1").is_some());
+    assert!(router.register_subscriber("q_1").is_none());
+}

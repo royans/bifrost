@@ -119,3 +119,111 @@ async fn end_to_end_pubsub_async_and_wait() {
     let _ = sub_handle.await;
     let _ = broker_handle.await;
 }
+
+#[tokio::test]
+async fn broadcast_to_multiple_subscribers_and_reject_wait() {
+    let tmp = TempDir::new().unwrap();
+    std::env::set_var("BIFROST_HOME", tmp.path());
+
+    let log_file = tmp.path().join("calls.log");
+    let script_path = tmp.path().join("record.sh");
+    fs::write(
+        &script_path,
+        format!(
+            "#!/usr/bin/env bash\nMETA=$(cat)\necho \"$META\" >> \"{}\"\n",
+            log_file.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let port = free_port();
+    let broker_cfg = BrokerConfig {
+        listen_addr: format!("127.0.0.1:{port}"),
+        plain_http: true,
+        ..Default::default()
+    };
+
+    let (b_tx, b_rx) = watch::channel(false);
+    let broker_handle = tokio::spawn(async move {
+        let _ = run_broker_with_shutdown(broker_cfg, b_rx).await;
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let broker_url = format!("http://127.0.0.1:{port}");
+    let client = build_http_client(None, false).unwrap();
+    let reg = register_queue(&client, &broker_url, None).await.unwrap();
+
+    let mut handlers = BTreeMap::new();
+    handlers.insert("ping".to_string(), script_path);
+
+    let (s1_tx, s1_rx) = watch::channel(false);
+    let sub1 = tokio::spawn({
+        let cfg = SubscriberConfig {
+            broker_url: broker_url.clone(),
+            queue_id: reg.queue_id.clone(),
+            sub_token: reg.sub_token.clone(),
+            handlers: handlers.clone(),
+            ..Default::default()
+        };
+        async move {
+            let _ = run_subscriber_with_shutdown(cfg, s1_rx).await;
+        }
+    });
+
+    let (s2_tx, s2_rx) = watch::channel(false);
+    let sub2 = tokio::spawn({
+        let cfg = SubscriberConfig {
+            broker_url: broker_url.clone(),
+            queue_id: reg.queue_id.clone(),
+            sub_token: reg.sub_token.clone(),
+            handlers,
+            ..Default::default()
+        };
+        async move {
+            let _ = run_subscriber_with_shutdown(cfg, s2_rx).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+
+    // --async broadcasts to both subscribers
+    let resp = publish_event(
+        &client,
+        &broker_url,
+        &reg.queue_id,
+        &reg.pub_token,
+        "ping",
+        "fanout-msg",
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp.delivered_to, Some(2));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let logged = fs::read_to_string(&log_file).unwrap();
+    assert_eq!(logged.lines().count(), 2);
+
+    // --wait is rejected when >1 subscribers are connected
+    let wait_err = publish_event(
+        &client,
+        &broker_url,
+        &reg.queue_id,
+        &reg.pub_token,
+        "ping",
+        "nope",
+        true,
+        Some(2000),
+    )
+    .await
+    .unwrap_err();
+    assert!(wait_err.to_string().contains("409"));
+
+    let _ = s1_tx.send(true);
+    let _ = s2_tx.send(true);
+    let _ = b_tx.send(true);
+    let _ = sub1.await;
+    let _ = sub2.await;
+    let _ = broker_handle.await;
+}

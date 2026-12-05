@@ -34,18 +34,21 @@ bifrost pub ping "hello"
 bifrost pub ping "hello" -w
 ```
 
-## Demo: Remote Health & Ops Bridge
+## Demo: Remote Command Bridge
 
-Test `bifrost` end-to-end across two machines using [examples/demo-ops-handler.sh](examples/demo-ops-handler.sh) and [examples/demo-publisher.sh](examples/demo-publisher.sh):
+Test `bifrost` end-to-end across two machines using [examples/demo-command-handler.sh](examples/demo-command-handler.sh) and [examples/demo-publisher.sh](examples/demo-publisher.sh):
 
-1. **Subscriber machine** (allowlist `health` and `notify` only):
+1. **Subscriber machine** (allowlists `command` with a safe `case` allowlist):
    ```bash
    BIFROST_SUB_TOKEN="sub_..." bifrost sub -q q_... \
-     -H health=./examples/demo-ops-handler.sh \
-     -H notify=./examples/demo-ops-handler.sh --save
+     -H command=./examples/demo-command-handler.sh --save
    ```
-2. **Publisher machine** (runs async notify, sync health check, alert exit code `2`, and blocked un-allowlisted event `127`):
+2. **Publisher machine** (runs `uptime`, `date`, `freemem`, `disk` and prints output immediately):
    ```bash
+   bifrost pub command "uptime" -w
+   bifrost pub command "date" -w
+   bifrost pub command "freemem" -w
+   # Or run the full demo script:
    ./examples/demo-publisher.sh
    ```
 

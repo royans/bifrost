@@ -62,6 +62,7 @@ impl BrokerState {
             config.max_offline_events_per_queue,
             config.offline_event_ttl_secs,
             config.max_inflight_waits_per_queue,
+            config.max_subscribers_per_queue,
         );
 
         let limiter = RateLimiter::new(
@@ -70,6 +71,8 @@ impl BrokerState {
             config.events_per_channel_per_min,
             config.events_burst,
             config.max_ws_connections_per_ip,
+            config.max_total_ws_connections,
+            config.max_fanout_deliveries_per_min,
         );
 
         Ok(Arc::new(Self {
@@ -254,6 +257,14 @@ async fn publish_event(
         )
             .into_response();
     }
+    let sub_count = state.router.online_subscriber_count(&queue_id).max(1);
+    if !state.limiter.allow_fanout(&queue_id, sub_count) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Channel fan-out delivery rate limit exceeded\n",
+        )
+            .into_response();
+    }
 
     let timeout_ms = req
         .timeout_ms
@@ -275,6 +286,11 @@ async fn publish_event(
         Err(DispatchError::NoSubscriberOnline) => (
             StatusCode::SERVICE_UNAVAILABLE,
             "No subscriber currently connected\n",
+        )
+            .into_response(),
+        Err(DispatchError::WaitNotAllowedInBroadcast) => (
+            StatusCode::CONFLICT,
+            "Cannot use --wait when multiple subscribers are connected (broadcast mode)\n",
         )
             .into_response(),
         Err(DispatchError::TooManyInflightWaits) => (
@@ -373,10 +389,17 @@ async fn subscribe_ws(
     if state.registry.verify_sub(&queue_id, token).is_none() {
         return (StatusCode::UNAUTHORIZED, "Invalid queue_id or sub_token\n").into_response();
     }
+    if state.router.online_subscriber_count(&queue_id) >= state.config.max_subscribers_per_queue {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Queue subscriber limit reached\n",
+        )
+            .into_response();
+    }
     if !state.limiter.acquire_ws(client_ip) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
-            "Too many WebSocket connections from IP\n",
+            "Too many WebSocket connections\n",
         )
             .into_response();
     }
@@ -392,18 +415,19 @@ async fn handle_ws_connection(
     queue_id: String,
     client_ip: std::net::IpAddr,
 ) {
-    let (sub_id, mut rx) = state.router.register_subscriber(&queue_id);
+    let Some((sub_id, mut rx)) = state.router.register_subscriber(&queue_id) else {
+        state.limiter.release_ws(client_ip);
+        return;
+    };
     let (mut ws_tx, mut ws_rx) = socket.split();
 
     let send_task = tokio::spawn(async move {
         let mut ping_interval = tokio::time::interval(Duration::from_secs(20));
         loop {
             tokio::select! {
-                Some(msg) = rx.recv() => {
-                    if let Ok(json) = serde_json::to_string(&msg) {
-                        if ws_tx.send(Message::Text(json.into())).await.is_err() {
-                            break;
-                        }
+                Some(payload) = rx.recv() => {
+                    if ws_tx.send(Message::Text((*payload).clone().into())).await.is_err() {
+                        break;
                     }
                 }
                 _ = ping_interval.tick() => {
