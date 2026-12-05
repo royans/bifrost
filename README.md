@@ -52,6 +52,11 @@ Test `bifrost` end-to-end across two machines using [examples/demo-command-handl
    ./examples/demo-publisher.sh
    ```
 
+Or run the **all-in-one colored vertical split-screen demo** (auto-registers, starts publisher + subscriber side-by-side with timestamps, and cleans up):
+```bash
+./examples/live-split-demo.sh
+```
+
 ---
 
 ```text
