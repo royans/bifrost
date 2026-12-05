@@ -1,0 +1,49 @@
+[package]
+name = "bifrost"
+version = "0.1.0"
+edition = "2021"
+description = "Lightweight, secure multi-tenant pub/sub command-bridge over HTTPS and WebSockets"
+license = "MIT"
+repository = "https://github.com/royans/bifrost"
+homepage = "https://github.com/royans/bifrost"
+
+[lib]
+name = "bifrost"
+path = "src/lib.rs"
+
+[[bin]]
+name = "bifrost"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+axum = { version = "0.8", features = ["ws", "macros"] }
+base64 = "0.22"
+blake3 = "1.5"
+bytes = "1.7"
+clap = { version = "4.5", features = ["derive", "env"] }
+dirs = "5.0"
+futures-util = "0.3"
+http = "1.1"
+hyper = { version = "1.5", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full"] }
+ipnet = "2.10"
+rand = "0.8"
+rcgen = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+subtle = "2.6"
+tokio = { version = "1.40", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+toml = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+webpki-roots = "0.26"
+
+[dev-dependencies]
+tempfile = "3.13"

@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Git Pre-Commit Security & Quality Hook for bifrost
+set -euo pipefail
+
+STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM || true)
+if [ -z "$STAGED_FILES" ]; then
+    exit 0
+fi
+
+FORBIDDEN_FILE_PATTERNS=(
+    "(^|/)broker\.toml$"
+    "(^|/)publisher\.toml$"
+    "(^|/)subscriber\.toml$"
+    "(^|/)queues\.json$"
+    "(^|/)\.env"
+    "\.pem$"
+    "\.key$"
+    "\.crt$"
+    "\.der$"
+    "\.pkcs8$"
+    "\.p12$"
+    "\.pfx$"
+    "\.secret$"
+    "\.token$"
+    "(^|/)id_rsa$"
+    "(^|/)id_ed25519$"
+    "(^|/)id_ecdsa$"
+)
+
+SECRET_REGEX='BEGIN (RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|(pub|sub)_[A-Za-z0-9_-]{32,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}'
+
+VIOLATIONS=0
+while IFS= read -r file; do
+    [ -z "$file" ] && continue
+    for pat in "${FORBIDDEN_FILE_PATTERNS[@]}"; do
+        if [[ "$file" =~ $pat ]]; then
+            echo "ERROR: Forbidden sensitive file staged: $file"
+            VIOLATIONS=$((VIOLATIONS + 1))
+        fi
+    done
+
+    case "$file" in
+        .githooks/pre-commit|scripts/presubmit.sh)
+            continue
+            ;;
+    esac
+
+    if git show ":$file" 2>/dev/null | grep -qE "$SECRET_REGEX"; then
+        echo "ERROR: Secret or private key material detected in staged file: $file"
+        VIOLATIONS=$((VIOLATIONS + 1))
+    fi
+done <<< "$STAGED_FILES"
+
+if [ "$VIOLATIONS" -ne 0 ]; then
+    echo "Pre-commit blocked ($VIOLATIONS violation(s))."
+    exit 1
+fi
+
+if command -v cargo >/dev/null 2>&1 && [ -f Cargo.toml ]; then
+    cargo fmt --all -- --check
+fi

@@ -1,0 +1,143 @@
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode};
+use bifrost::broker::{build_router, BrokerState};
+use bifrost::config::{write_secret_file, BrokerConfig, SubscriberConfig};
+use bifrost::protocol::{validate_event_id, validate_metadata};
+use bifrost::subscriber::execute_handler;
+use std::collections::BTreeMap;
+use std::fs;
+use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+#[tokio::test]
+async fn auth_and_payload_security_checks() {
+    let tmp = TempDir::new().unwrap();
+    let queues_path = tmp.path().join("queues.json");
+    let state = BrokerState::from_config(BrokerConfig::default(), &queues_path).unwrap();
+    let app = build_router(state.clone());
+
+    let peer: SocketAddr = "127.0.0.1:50000".parse().unwrap();
+
+    // Register a queue
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/v1/queues")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(peer));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+
+    let body_bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+    let reg: bifrost::protocol::RegisterResponse = serde_json::from_slice(&body_bytes).unwrap();
+
+    // 1. Using sub_token to publish must be rejected (401)
+    let mut req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/queues/{}/publish", reg.queue_id))
+        .header("authorization", format!("Bearer {}", reg.sub_token))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"event_id":"ping","metadata":"ok"}"#))
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(peer));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // 2. Metadata > 1024 bytes must be rejected (413)
+    let big_meta = "x".repeat(1025);
+    let payload = format!(r#"{{"event_id":"ping","metadata":"{big_meta}"}}"#);
+    let mut req = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/queues/{}/publish", reg.queue_id))
+        .header("authorization", format!("Bearer {}", reg.pub_token))
+        .header("content-type", "application/json")
+        .body(Body::from(payload))
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(peer));
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 3. Verify queues.json has 0600 permissions
+    let meta = fs::metadata(&queues_path).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+
+    // 4. Verify write_secret_file enforces 0600
+    let secret_path = tmp.path().join("secret.toml");
+    write_secret_file(&secret_path, b"token = 'abc'").unwrap();
+    assert_eq!(
+        fs::metadata(&secret_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[tokio::test]
+async fn subscriber_blocks_unallowlisted_and_injection_events() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = SubscriberConfig {
+        handlers: BTreeMap::new(),
+        default_handler: None,
+        timeout_secs: 1,
+        ..Default::default()
+    };
+
+    // Shell injection event_id rejected
+    assert!(validate_event_id("deploy; rm -rf /").is_err());
+    assert!(validate_metadata(&"a".repeat(1025)).is_err());
+
+    let (code, _, stderr, _) =
+        execute_handler(&cfg, "q_1", "evt_1", "deploy;id", "meta", 0, true).await;
+    assert_eq!(code, 126);
+    assert!(stderr.contains("Invalid"));
+
+    // Unallowlisted event rejected with 127
+    let (code, _, stderr, _) =
+        execute_handler(&cfg, "q_1", "evt_1", "unknown_event", "meta", 0, true).await;
+    assert_eq!(code, 127);
+    assert!(stderr.contains("No allowlisted handler"));
+
+    // Timeout kills runaway handler
+    let slow_script = tmp.path().join("slow.sh");
+    fs::write(&slow_script, "#!/usr/bin/env bash\nsleep 5\n").unwrap();
+    fs::set_permissions(&slow_script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut handlers = BTreeMap::new();
+    handlers.insert("slow".to_string(), slow_script);
+    let cfg_slow = SubscriberConfig {
+        handlers,
+        timeout_secs: 1,
+        ..Default::default()
+    };
+    let (code, _, _, timed_out) =
+        execute_handler(&cfg_slow, "q_1", "evt_1", "slow", "", 0, true).await;
+    assert_eq!(code, 124);
+    assert!(timed_out);
+}
+
+#[tokio::test]
+async fn landing_page_serves_repo_info_and_security_headers() {
+    let tmp = TempDir::new().unwrap();
+    let state =
+        BrokerState::from_config(BrokerConfig::default(), &tmp.path().join("queues.json")).unwrap();
+    let app = build_router(state);
+    let peer: SocketAddr = "127.0.0.1:50001".parse().unwrap();
+
+    let mut req = Request::builder()
+        .method("GET")
+        .uri("/")
+        .body(Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(ConnectInfo(peer));
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers().get("x-frame-options").unwrap(), "DENY");
+    assert_eq!(
+        resp.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    let body = axum::body::to_bytes(resp.into_body(), 16384).await.unwrap();
+    let html = String::from_utf8_lossy(&body);
+    assert!(html.contains("https://github.com/royans/bifrost"));
+}

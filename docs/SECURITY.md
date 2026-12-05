@@ -1,0 +1,17 @@
+# Bifrost Security & Threat Model
+
+## 1. Authentication & Capability Separation
+- **Split Tokens**: Every queue has a 128-bit `queue_id` and two independent 256-bit CSPRNG tokens (`pub_token` and `sub_token`).
+- **At-Rest Hashing**: The broker stores only `BLAKE3(token)` in `~/.bifrost/queues.json` (`0600`) and verifies tokens in constant time using `subtle::ConstantTimeEq`.
+- **Token Hygiene**: Prefer `BIFROST_PUB_TOKEN` / `BIFROST_SUB_TOKEN`, `--token-file`, or `~/.bifrost/*.toml` (`0600`) over `--token` CLI flags to avoid exposing tokens in `ps` or shell history.
+
+## 2. Subscriber RCE Prevention
+- **No Shell Interpolation**: `bifrost sub` never invokes `sh -c`. It spawns `tokio::process::Command::new(exe)` directly.
+- **Allowlisted Handlers**: `event_id` must match `^[a-zA-Z0-9._-]{1,64}$` (no leading `.` or `-`) and resolve to an explicit path in `handlers` (or `default_handler`).
+- **Safe Metadata Passing**: Metadata (`<= 1024` bytes) is written strictly to the child process's `stdin` (never interpolated into args or env).
+- **Resource Caps**: Bounded concurrency (`max_concurrency`), `kill_on_drop(true)` with `timeout_secs`, and `64 KB` stdout/stderr truncation.
+
+## 3. Public Broker DoS & Abuse Controls
+- **Per-IP Quotas**: `max_queues_per_ip`, `registrations_per_ip_per_hour`, `http_requests_per_ip_per_min`, `max_ws_connections_per_ip`. IPv6 addresses are normalized to `/64` prefixes.
+- **Trusted-Proxy IP Extraction**: `X-Forwarded-For` / `CF-Connecting-IP` are ignored unless the TCP peer IP matches `trusted_proxies` CIDRs.
+- **Per-Channel & Global Caps**: Token bucket per queue (`events_per_channel_per_min` + `events_burst`), `max_total_queues`, `idle_queue_ttl_secs`, and `4 KB` HTTP body / `128 KB` WS frame limits.
