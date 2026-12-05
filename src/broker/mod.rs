@@ -140,14 +140,14 @@ async fn landing_page(
   <p>Lightweight, secure, multi-tenant <strong>pub/sub command-bridge</strong> over HTTPS and WebSockets.</p>
   <p>Documentation, source code, and usage instructions: <a href="{repo}">{repo}</a></p>
   <h2>Quick Usage</h2>
-  <pre><code># 1. Register a queue
-bifrost register --broker https://&lt;host&gt;:9443 --name my-queue --save
+  <pre><code># 1. Register a queue (auto-saves to ~/.bifrost/publisher.toml)
+bifrost register
 
 # 2. Start subscriber (allowlisted handlers only)
-bifrost sub --broker https://&lt;host&gt;:9443 --queue &lt;queue_id&gt; --handler ping=./handler.sh
+BIFROST_SUB_TOKEN=&lt;sub_token&gt; bifrost sub -q &lt;queue_id&gt; -H ping=./handler.sh --save
 
-# 3. Publish event (--async or --wait)
-bifrost pub --profile my-queue --event ping --meta "hello" --wait</code></pre>
+# 3. Publish event (-a async or -w wait)
+bifrost pub ping "hello" -w</code></pre>
   <p><a href="/healthz">Health Check (/healthz)</a></p>
 </body>
 </html>

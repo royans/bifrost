@@ -13,13 +13,13 @@ Use `--json` on `register` and `pub` for deterministic machine-readable output:
 
 ```bash
 # Register a queue as JSON
-bifrost register --broker https://bifrost.example.com:9443 --json
+bifrost register --json
 
 # Publish async (returns correlation_id)
-bifrost pub --profile agent-ops --event build --meta "target=release" --async --json
+bifrost pub build "target=release" -a --json
 
-# Publish sync (--wait returns exit_code, stdout, stderr, timed_out)
-bifrost pub --profile agent-ops --event build --meta "target=release" --wait --json
+# Publish sync (-w returns exit_code, stdout, stderr, timed_out)
+bifrost pub build "target=release" -w --json
 ```
 
 ## 3. Exit Code Contract

@@ -4,44 +4,34 @@ A lightweight, secure, multi-tenant **pub/sub command-bridge** in Rust that lets
 
 ## Simple Setup Guide
 
-### 1. Build
+By default, `bifrost` connects to **`https://bifrost.flagthis.com:9443`**, auto-generates/loads TLS certs in `~/.bifrost/tls/`, and saves your profiles in `~/.bifrost/`. You can override any default with `--broker` or `--port`.
+
+### 1. Install
 ```bash
 git clone https://github.com/royans/bifrost.git && cd bifrost
-cargo build --release
-# Optional: install into ~/.cargo/bin
 cargo install --path .
 ```
 
-### 2. Start the Broker (on your server)
+### 2. Register a Queue
 ```bash
-# Quick start with self-signed TLS (default port 9443) + cron watchdog:
-./scripts/setup-broker.sh setup --self-signed
+bifrost register
+```
+*(Auto-saves `pub_token` to `~/.bifrost/publisher.toml` and prints your `queue_id`, `sub_token`, and ready-to-run subscriber command.)*
 
-# Or run directly in foreground (override port with --port):
-bifrost broker --listen 0.0.0.0:9443 --self-signed
+### 3. Start the Subscriber
+```bash
+BIFROST_SUB_TOKEN="sub_..." bifrost sub -q q_... -H ping=./examples/handler.sh --save
+# Next time, simply run:
+bifrost sub
 ```
 
-### 3. Register a Queue (creates `queue_id`, `pub_token`, `sub_token`)
-```bash
-bifrost register --broker https://127.0.0.1:9443 --ca-cert ~/.bifrost/tls/cert.pem --name demo --save
-```
-*(Copy the printed `queue_id` and `sub_token` for your subscriber; `pub_token` is saved to `~/.bifrost/publisher.toml` under profile `demo`.)*
-
-### 4. Start the Subscriber & Publish a Test Event
-On the subscriber machine:
-```bash
-export BIFROST_SUB_TOKEN="sub_..."
-bifrost sub --broker https://127.0.0.1:9443 --ca-cert ~/.bifrost/tls/cert.pem \
-  --queue q_... --handler ping=./examples/handler.sh
-```
-
-On the publisher machine:
+### 4. Publish Events
 ```bash
 # Fire-and-forget:
-bifrost pub --profile demo --event ping --meta "hello" --async
+bifrost pub ping "hello"
 
-# Or wait for subscriber output & exit code:
-bifrost pub --profile demo --event ping --meta "hello" --wait
+# Wait for subscriber output & exit code:
+bifrost pub ping "hello" -w
 ```
 
 ---
@@ -74,45 +64,14 @@ bifrost pub --profile demo --event ping --meta "hello" --wait
 - **Clean Local State**:
   - All config, keys, TLS certs, and persisted queue metadata live in `~/.bifrost/` with `0700`/`0600` permissions.
 
-## Quick Start
+## Running Your Own Broker
 
-### 1. Build
 ```bash
-cargo build --release
-# Binary is at target/release/bifrost
-```
+# Start with defaults (0.0.0.0:9443, auto-generated TLS cert in ~/.bifrost/tls/):
+bifrost broker
 
-### 2. Start the Cloud Broker
-```bash
-# Development / self-signed TLS:
-bifrost broker --listen 0.0.0.0:8443 --self-signed
-
-# Production with Let's Encrypt PEM files:
-bifrost broker --listen 0.0.0.0:8443 --tls-cert /etc/letsencrypt/live/example.com/fullchain.pem --tls-key /etc/letsencrypt/live/example.com/privkey.pem
-```
-
-### 3. Register a Queue
-```bash
-bifrost register --broker https://bifrost.example.com:8443 --name prod --save
-```
-This prints `queue_id`, `pub_token`, and `sub_token`, and saves the publisher profile to `~/.bifrost/publisher.toml`.
-
-### 4. Start the Subscriber
-```bash
-export BIFROST_SUB_TOKEN="sub_..."
-bifrost sub \
-  --broker https://bifrost.example.com:8443 \
-  --queue q_... \
-  --handler deploy=/opt/scripts/deploy.sh
-```
-
-### 5. Publish Events from a Shell Script
-```bash
-# Fire-and-forget:
-bifrost pub --profile prod --event deploy --meta "branch=main" --async
-
-# Synchronous wait (prints subscriber output and exits with its exit code):
-bifrost pub --profile prod --event deploy --meta "branch=main" --wait --timeout-secs 30
+# Or with a custom port / Let's Encrypt certs:
+bifrost broker --port 9443 --tls-cert /etc/letsencrypt/live/example.com/fullchain.pem --tls-key /etc/letsencrypt/live/example.com/privkey.pem
 ```
 
 ## Documentation

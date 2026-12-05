@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use bifrost::broker::run_broker_with_shutdown;
 use bifrost::config::{
     apply_listen_port, apply_port_override, bifrost_dir, load_toml_or_default, write_secret_file,
-    BrokerConfig, PublisherConfig, PublisherProfile, SubscriberConfig, DEFAULT_PORT,
+    BrokerConfig, PublisherConfig, PublisherProfile, SubscriberConfig, DEFAULT_BROKER_URL,
 };
 use bifrost::publisher::{
     build_http_client, delete_queue, get_status, publish_event, register_queue,
@@ -50,16 +50,18 @@ enum Commands {
         #[arg(long, env = "BIFROST_REG_KEY")]
         registration_key: Option<String>,
     },
-    /// Register a new queue on the broker
+    /// Register a new queue on the broker (auto-saves to ~/.bifrost/publisher.toml)
     Register {
-        #[arg(long, default_value = "https://127.0.0.1:9443")]
+        #[arg(short, long, default_value = DEFAULT_BROKER_URL)]
         broker: String,
         #[arg(long)]
         port: Option<u16>,
-        #[arg(long)]
+        #[arg(short, long)]
         name: Option<String>,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         save: bool,
+        #[arg(long)]
+        no_save: bool,
         #[arg(long)]
         json: bool,
         #[arg(long, env = "BIFROST_REG_KEY")]
@@ -67,34 +69,42 @@ enum Commands {
         #[arg(long)]
         ca_cert: Option<PathBuf>,
         #[arg(long)]
+        verify_tls: bool,
+        #[arg(long, hide = true)]
         insecure: bool,
     },
-    /// Publish an event to a queue
+    /// Publish an event to a queue (e.g. `bifrost pub ping "hello" -w`)
     Pub {
-        #[arg(long)]
+        /// Event ID (positional or --event)
+        #[arg(value_name = "EVENT")]
+        event_pos: Option<String>,
+        /// Metadata payload <= 1KB (positional or --meta)
+        #[arg(value_name = "META")]
+        meta_pos: Option<String>,
+        #[arg(short, long)]
         broker: Option<String>,
         #[arg(long)]
         port: Option<u16>,
-        #[arg(long)]
+        #[arg(short, long)]
         profile: Option<String>,
-        #[arg(long)]
+        #[arg(short, long)]
         queue: Option<String>,
         /// Publisher token (prefer BIFROST_PUB_TOKEN, --token-file, or ~/.bifrost/publisher.toml)
         #[arg(long, env = "BIFROST_PUB_TOKEN")]
         token: Option<String>,
         #[arg(long)]
         token_file: Option<PathBuf>,
-        #[arg(long)]
-        event: String,
-        #[arg(long, default_value = "")]
-        meta: String,
+        #[arg(short, long)]
+        event: Option<String>,
+        #[arg(short, long)]
+        meta: Option<String>,
         #[arg(long)]
         meta_stdin: bool,
         /// Wait for subscriber response and exit with its exit code
-        #[arg(long, conflicts_with = "async_mode")]
+        #[arg(short, long, conflicts_with = "async_mode")]
         wait: bool,
         /// Fire-and-forget (default)
-        #[arg(long = "async")]
+        #[arg(short, long = "async")]
         async_mode: bool,
         #[arg(long, default_value_t = 30)]
         timeout_secs: u64,
@@ -103,15 +113,17 @@ enum Commands {
         #[arg(long)]
         ca_cert: Option<PathBuf>,
         #[arg(long)]
+        verify_tls: bool,
+        #[arg(long, hide = true)]
         insecure: bool,
     },
     /// Run the persistent subscriber daemon
     Sub {
-        #[arg(long)]
+        #[arg(short, long)]
         broker: Option<String>,
         #[arg(long)]
         port: Option<u16>,
-        #[arg(long)]
+        #[arg(short, long)]
         queue: Option<String>,
         /// Subscriber token (prefer BIFROST_SUB_TOKEN, --token-file, or ~/.bifrost/subscriber.toml)
         #[arg(long, env = "BIFROST_SUB_TOKEN")]
@@ -119,15 +131,19 @@ enum Commands {
         #[arg(long)]
         token_file: Option<PathBuf>,
         /// Allowlisted handler mapping: event_id=/path/to/script
-        #[arg(long = "handler")]
+        #[arg(short = 'H', long = "handler")]
         handlers: Vec<String>,
-        #[arg(long)]
+        #[arg(short, long)]
         default_handler: Option<PathBuf>,
         #[arg(long)]
         timeout_secs: Option<u64>,
         #[arg(long)]
+        save: bool,
+        #[arg(long)]
         ca_cert: Option<PathBuf>,
         #[arg(long)]
+        verify_tls: bool,
+        #[arg(long, hide = true)]
         insecure: bool,
     },
     /// Check queue status
@@ -147,6 +163,8 @@ enum Commands {
         #[arg(long)]
         ca_cert: Option<PathBuf>,
         #[arg(long)]
+        verify_tls: bool,
+        #[arg(long, hide = true)]
         insecure: bool,
     },
     /// Delete a queue
@@ -166,6 +184,8 @@ enum Commands {
         #[arg(long)]
         ca_cert: Option<PathBuf>,
         #[arg(long)]
+        verify_tls: bool,
+        #[arg(long, hide = true)]
         insecure: bool,
     },
 }
@@ -193,7 +213,7 @@ fn resolve_pub_target(
 
     let raw_url = broker
         .or_else(|| prof.map(|p| p.broker_url.clone()))
-        .unwrap_or_else(|| format!("https://127.0.0.1:{DEFAULT_PORT}"));
+        .unwrap_or_else(|| DEFAULT_BROKER_URL.into());
     let effective_port = port.or_else(|| prof.and_then(|p| p.port));
     let broker_url = apply_port_override(&raw_url, effective_port)?;
     let queue_id = queue
@@ -283,14 +303,17 @@ async fn main() -> Result<()> {
             broker,
             port,
             name,
-            save,
+            save: _,
+            no_save,
             json,
             registration_key,
             ca_cert,
+            verify_tls,
             insecure,
         } => {
             let broker_url = apply_port_override(&broker, port)?;
-            let client = build_http_client(ca_cert.as_deref(), insecure)?;
+            let skip_tls = !verify_tls || insecure;
+            let client = build_http_client(ca_cert.as_deref(), skip_tls)?;
             let resp = register_queue(&client, &broker_url, registration_key.as_deref()).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
@@ -298,15 +321,30 @@ async fn main() -> Result<()> {
                 println!("queue_id={}", resp.queue_id);
                 println!("pub_token={}", resp.pub_token);
                 println!("sub_token={}", resp.sub_token);
+
+                let broker_flag = if broker_url != DEFAULT_BROKER_URL {
+                    format!(" -b {broker_url}")
+                } else {
+                    String::new()
+                };
+                println!("\n--- Subscriber Setup (run on your subscriber device) ---");
+                println!("git clone https://github.com/royans/bifrost.git && cd bifrost && cargo install --path .");
+                println!(
+                    "BIFROST_SUB_TOKEN=\"{}\" bifrost sub{} -q {} -H ping=./examples/handler.sh --save",
+                    resp.sub_token, broker_flag, resp.queue_id
+                );
+                println!("(Secrets & config are saved to ~/.bifrost/subscriber.toml; future runs only need: bifrost sub)");
+                println!("\n--- Test from Publisher ---");
+                println!("bifrost pub ping \"hello\" -w");
             }
 
-            if save {
+            if !no_save {
                 let path = bifrost_dir()?.join("publisher.toml");
                 let mut cfg: PublisherConfig = load_toml_or_default(&path)?;
-                let prof_name = name.unwrap_or_else(|| resp.queue_id.clone());
+                let prof_name = name.unwrap_or_else(|| "default".to_string());
                 cfg.default_profile = Some(prof_name.clone());
                 cfg.profiles.insert(
-                    prof_name,
+                    prof_name.clone(),
                     PublisherProfile {
                         broker_url,
                         port,
@@ -317,10 +355,17 @@ async fn main() -> Result<()> {
                 );
                 let toml_bytes = toml::to_string_pretty(&cfg)?.into_bytes();
                 write_secret_file(&path, &toml_bytes)?;
-                eprintln!("Saved publisher profile to {}", path.display());
+                if !json {
+                    eprintln!(
+                        "Saved publisher profile '{prof_name}' to {}",
+                        path.display()
+                    );
+                }
             }
         }
         Commands::Pub {
+            event_pos,
+            meta_pos,
             broker,
             port,
             profile,
@@ -335,8 +380,12 @@ async fn main() -> Result<()> {
             timeout_secs,
             json,
             ca_cert,
+            verify_tls,
             insecure,
         } => {
+            let event_name = event
+                .or(event_pos)
+                .context("Missing event ID (pass positional <EVENT> or --event <EVENT>)")?;
             let (broker_url, queue_id, pub_token, ca) =
                 resolve_pub_target(broker, port, profile, queue, token, token_file, ca_cert)?;
             let metadata = if meta_stdin {
@@ -344,15 +393,16 @@ async fn main() -> Result<()> {
                 std::io::stdin().read_to_string(&mut buf)?;
                 buf
             } else {
-                meta
+                meta.or(meta_pos).unwrap_or_default()
             };
-            let client = build_http_client(ca.as_deref(), insecure)?;
+            let skip_tls = !verify_tls || insecure;
+            let client = build_http_client(ca.as_deref(), skip_tls)?;
             let resp = publish_event(
                 &client,
                 &broker_url,
                 &queue_id,
                 &pub_token,
-                &event,
+                &event_name,
                 &metadata,
                 wait,
                 Some(timeout_secs * 1000),
@@ -385,11 +435,13 @@ async fn main() -> Result<()> {
             handlers,
             default_handler,
             timeout_secs,
+            save,
             ca_cert,
+            verify_tls,
             insecure,
         } => {
-            let mut cfg: SubscriberConfig =
-                load_toml_or_default(&bifrost_dir()?.join("subscriber.toml"))?;
+            let sub_path = bifrost_dir()?.join("subscriber.toml");
+            let mut cfg: SubscriberConfig = load_toml_or_default(&sub_path)?;
             if let Some(b) = broker {
                 cfg.broker_url = b;
             }
@@ -417,8 +469,15 @@ async fn main() -> Result<()> {
             if ca_cert.is_some() {
                 cfg.ca_cert = ca_cert;
             }
-            if insecure {
+            if verify_tls {
+                cfg.insecure = false;
+            } else if insecure {
                 cfg.insecure = true;
+            }
+            if save {
+                let toml_bytes = toml::to_string_pretty(&cfg)?.into_bytes();
+                write_secret_file(&sub_path, &toml_bytes)?;
+                eprintln!("Saved subscriber config to {}", sub_path.display());
             }
 
             let (tx, rx) = watch::channel(false);
@@ -436,11 +495,12 @@ async fn main() -> Result<()> {
             token,
             token_file,
             ca_cert,
+            verify_tls,
             insecure,
         } => {
             let (broker_url, queue_id, tok, ca) =
                 resolve_pub_target(broker, port, profile, queue, token, token_file, ca_cert)?;
-            let client = build_http_client(ca.as_deref(), insecure)?;
+            let client = build_http_client(ca.as_deref(), !verify_tls || insecure)?;
             let st = get_status(&client, &broker_url, &queue_id, &tok).await?;
             println!("{}", serde_json::to_string_pretty(&st)?);
         }
@@ -452,11 +512,12 @@ async fn main() -> Result<()> {
             token,
             token_file,
             ca_cert,
+            verify_tls,
             insecure,
         } => {
             let (broker_url, queue_id, tok, ca) =
                 resolve_pub_target(broker, port, profile, queue, token, token_file, ca_cert)?;
-            let client = build_http_client(ca.as_deref(), insecure)?;
+            let client = build_http_client(ca.as_deref(), !verify_tls || insecure)?;
             delete_queue(&client, &broker_url, &queue_id, &tok).await?;
             println!("Deleted queue {queue_id}");
         }

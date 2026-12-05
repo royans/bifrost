@@ -5,8 +5,8 @@ set -euo pipefail
 PROFILE="${BIFROST_PROFILE:-default}"
 
 echo "Sending async notification..."
-CORR_ID=$(bifrost pub --profile "$PROFILE" --event notify --meta "hello=world" --async)
+CORR_ID=$(bifrost pub -p "$PROFILE" notify "hello=world" -a)
 echo "Accepted correlation_id=$CORR_ID"
 
 echo "Sending synchronous command and waiting for exit code..."
-bifrost pub --profile "$PROFILE" --event deploy --meta "env=staging" --wait --timeout-secs 30
+bifrost pub -p "$PROFILE" deploy "env=staging" -w --timeout-secs 30

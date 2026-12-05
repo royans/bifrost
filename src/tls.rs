@@ -1,4 +1,4 @@
-use crate::config::{ensure_secure_dir, write_secret_file};
+use crate::config::{bifrost_dir, ensure_secure_dir, write_secret_file, DEFAULT_HOST};
 use anyhow::{Context, Result};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
@@ -33,6 +33,7 @@ pub fn load_or_generate_server_tls(
             let k = tls_dir.join("key.pem");
             if !c.exists() || !k.exists() {
                 let subject_alt_names = vec![
+                    DEFAULT_HOST.to_string(),
                     "localhost".to_string(),
                     "127.0.0.1".to_string(),
                     "::1".to_string(),
@@ -132,9 +133,6 @@ pub fn build_client_tls_config(
     install_crypto_provider();
 
     if insecure {
-        eprintln!(
-            "WARNING: TLS certificate verification is DISABLED (--insecure). Do not use in production!"
-        );
         let cfg = ClientConfig::builder()
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(NoVerifier))
@@ -157,6 +155,16 @@ pub fn build_client_tls_config(
             root_store
                 .add(cert)
                 .context("Failed to add CA cert to store")?;
+        }
+    } else if let Ok(dir) = bifrost_dir() {
+        let auto_cert = dir.join("tls").join("cert.pem");
+        if auto_cert.exists() {
+            if let Ok(file) = File::open(&auto_cert) {
+                let mut reader = BufReader::new(file);
+                for cert in rustls_pemfile::certs(&mut reader).flatten() {
+                    let _ = root_store.add(cert);
+                }
+            }
         }
     }
 

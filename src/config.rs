@@ -6,6 +6,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PORT: u16 = 9443;
+pub const DEFAULT_HOST: &str = "bifrost.flagthis.com";
+pub const DEFAULT_BROKER_URL: &str = "https://bifrost.flagthis.com:9443";
 
 /// Override the port in an `http(s)://host[:port][/path]` URL.
 pub fn apply_port_override(url: &str, port: Option<u16>) -> Result<String> {
@@ -131,7 +133,7 @@ impl Default for BrokerConfig {
             port: None,
             repo_url: "https://github.com/royans/bifrost".into(),
             plain_http: false,
-            self_signed: false,
+            self_signed: true,
             tls_cert: None,
             tls_key: None,
             trusted_proxies: Vec::new(),
@@ -188,12 +190,12 @@ pub struct SubscriberConfig {
 impl Default for SubscriberConfig {
     fn default() -> Self {
         Self {
-            broker_url: format!("https://127.0.0.1:{DEFAULT_PORT}"),
+            broker_url: DEFAULT_BROKER_URL.into(),
             port: None,
             queue_id: String::new(),
             sub_token: String::new(),
             ca_cert: None,
-            insecure: false,
+            insecure: true,
             timeout_secs: 30,
             max_concurrency: 4,
             max_output_bytes: 65_536,
