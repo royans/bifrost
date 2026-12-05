@@ -16,6 +16,7 @@ description = "Allowlisted remote diagnostic commands"
 timeout_secs = 10
 
 [commands]
+ping     = ["echo", "pong"]
 uptime   = ["uptime"]
 date     = ["date"]
 uname    = ["uname", "-a"]

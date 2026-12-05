@@ -6,6 +6,9 @@ set -euo pipefail
 CMD=$(tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
 
 case "$CMD" in
+  ping)
+    echo "pong"
+    ;;
   uptime)
     uptime
     ;;
