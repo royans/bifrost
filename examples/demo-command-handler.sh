@@ -9,6 +9,9 @@ case "$CMD" in
   uptime)
     uptime
     ;;
+  uname)
+    uname -a
+    ;;
   date)
     date
     ;;

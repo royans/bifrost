@@ -204,6 +204,7 @@ pub struct SubscriberConfig {
     pub env_clear: bool,
     pub default_handler: Option<PathBuf>,
     pub handlers: BTreeMap<String, PathBuf>,
+    pub event_log: Option<PathBuf>,
 }
 
 impl Default for SubscriberConfig {
@@ -221,8 +222,63 @@ impl Default for SubscriberConfig {
             env_clear: false,
             default_handler: None,
             handlers: BTreeMap::new(),
+            event_log: None,
         }
     }
+}
+
+/// Per-event queue handler config loaded from `~/.bifrost/queue/<event_id>.queue`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct QueueHandlerConfig {
+    pub description: Option<String>,
+    pub timeout_secs: Option<u64>,
+    pub script: Option<PathBuf>,
+    pub commands: BTreeMap<String, Vec<String>>,
+}
+
+pub fn queue_handlers_dir() -> Result<PathBuf> {
+    Ok(bifrost_dir()?.join("queue"))
+}
+
+/// Load `~/.bifrost/queue/<event_id>.queue` if it exists.
+/// `.template` files are intentionally ignored.
+pub fn load_queue_handler(event_id: &str) -> Option<QueueHandlerConfig> {
+    if crate::protocol::validate_event_id(event_id).is_err() {
+        return None;
+    }
+    let dir = queue_handlers_dir().ok()?;
+    let path = dir.join(format!("{event_id}.queue"));
+    if !path.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(&path).ok()?;
+    toml::from_str(&raw).ok()
+}
+
+/// List active `*.queue` handler names in `~/.bifrost/queue/`.
+pub fn list_active_queue_handlers() -> Vec<String> {
+    let Ok(dir) = queue_handlers_dir() else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("queue") {
+                p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_string())
+            } else {
+                None
+            }
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 pub fn load_toml_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {

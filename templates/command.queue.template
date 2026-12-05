@@ -1,0 +1,25 @@
+# Bifrost Queue Handler Template: "command"
+#
+# Templates (*.queue.template) are INACTIVE by default.
+# To activate this handler on your subscriber machine:
+#
+#   mkdir -p ~/.bifrost/queue
+#   cp templates/command.queue.template ~/.bifrost/queue/command.queue
+#
+# Once copied to ~/.bifrost/queue/command.queue, `bifrost sub` automatically
+# discovers it (no `-H` flag needed) and hot-reloads edits without restarting.
+#
+# Security: Each entry maps an exact metadata string to an argv array executed
+# directly (NO shell / sh -c interpolation). Anything not listed is blocked (exit 126).
+
+description = "Allowlisted remote diagnostic commands"
+timeout_secs = 10
+
+[commands]
+uptime   = ["uptime"]
+date     = ["date"]
+uname    = ["uname", "-a"]
+freemem  = ["free", "-h"]
+disk     = ["df", "-h", "/"]
+hostname = ["hostname"]
+whoami   = ["whoami"]

@@ -58,31 +58,13 @@ QID=$(echo "$REG_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)
 PUB_TOK=$(echo "$REG_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['pub_token'])")
 SUB_TOK=$(echo "$REG_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['sub_token'])")
 
-SUB_WRAPPER="$WORK_DIR/sub-wrapper.sh"
-cat > "$SUB_WRAPPER" <<EOF
-#!/usr/bin/env bash
-set -uo pipefail
-META=\$(cat)
-TS=\$(date '+%H:%M:%S.%3N')
-printf 'CYAN|[%s] ◀ RECEIVED event=%s cmd="%s"\n' "\$TS" "\${BIFROST_EVENT_ID:-}" "\$META" >> "$SUB_LOG"
-OUT=\$(printf '%s' "\$META" | "$REPO_DIR/examples/demo-command-handler.sh" 2>&1)
-RC=\$?
-TS2=\$(date '+%H:%M:%S.%3N')
-if [ "\$RC" -eq 0 ]; then
-  printf 'GREEN|[%s] ▶ RESPONDED exit=0\n' "\$TS2" >> "$SUB_LOG"
-else
-  printf 'RED|[%s] ▶ BLOCKED exit=%d\n' "\$TS2" "\$RC" >> "$SUB_LOG"
-fi
-while IFS= read -r line; do
-  printf 'DIM|  │ %s\n' "\$line" >> "$SUB_LOG"
-done <<< "\$OUT"
-printf '%s\n' "\$OUT"
-exit "\$RC"
-EOF
-chmod +x "$SUB_WRAPPER"
+# Activate the queue handler config from templates/command.queue.template
+mkdir -p "$BIFROST_HOME/queue"
+cp "$REPO_DIR/templates/command.queue.template" "$BIFROST_HOME/queue/command.queue"
 
 printf 'MAGENTA|[%s] ● SUBSCRIBER connecting (%s)\n' "$(date '+%H:%M:%S.%3N')" "$QID" >> "$SUB_LOG"
-BIFROST_SUB_TOKEN="$SUB_TOK" "$BIN" sub -b "$BROKER_URL" -q "$QID" -H command="$SUB_WRAPPER" >/dev/null 2>&1 &
+printf 'CYAN|[%s] ● CONFIG ~/.bifrost/queue/command.queue\n' "$(date '+%H:%M:%S.%3N')" >> "$SUB_LOG"
+BIFROST_SUB_TOKEN="$SUB_TOK" "$BIN" sub -b "$BROKER_URL" -q "$QID" --event-log "$SUB_LOG" >/dev/null 2>&1 &
 SUB_PID=$!
 sleep 1.5
 printf 'GREEN|[%s] ● ONLINE listening...\n' "$(date '+%H:%M:%S.%3N')" >> "$SUB_LOG"
@@ -171,7 +153,7 @@ def main(stdscr):
     stdscr.timeout(200)
     pub_lines = [
         ("MAGENTA", f"[{ts()}] ● LIMITED REMOTE SHELL"),
-        ("CYAN", "Allowed: uptime, date, freemem, disk, hostname, whoami"),
+        ("CYAN", "Allowed: uptime, date, uname, freemem, disk, hostname, whoami"),
         ("DIM", "Local: help, clear, exit (Up/Down for history)"),
     ]
     buf, history, hist_idx = "", [], -1

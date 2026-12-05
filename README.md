@@ -34,6 +34,24 @@ bifrost pub ping "hello"
 bifrost pub ping "hello" -w
 ```
 
+## Queue Handler Templates (`~/.bifrost/queue/`)
+
+`bifrost` includes inactive handler templates in [templates/](templates/) (`.queue.template` files, similar to Apache vhost configs).
+
+To activate a handler on your subscriber machine, copy it into `~/.bifrost/queue/` without the `.template` suffix:
+```bash
+mkdir -p ~/.bifrost/queue
+cp templates/command.queue.template ~/.bifrost/queue/command.queue
+```
+`bifrost sub` automatically discovers all `*.queue` files in `~/.bifrost/queue/` (no `-H` flag needed) and hot-reloads edits immediately:
+```toml
+[commands]
+uptime = ["uptime"]
+date   = ["date"]
+uname  = ["uname", "-a"]
+```
+*(Add any new command like `uname = ["uname", "-a"]` to `~/.bifrost/queue/command.queue` — it's executed directly without `sh -c`.)*
+
 ## Demo: Remote Command Bridge
 
 Test `bifrost` end-to-end across two machines using [examples/demo-command-handler.sh](examples/demo-command-handler.sh) and [examples/demo-publisher.sh](examples/demo-publisher.sh):

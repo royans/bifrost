@@ -1,0 +1,12 @@
+# Bifrost Queue Handler Template: "ping"
+#
+# Activate with:
+#   mkdir -p ~/.bifrost/queue
+#   cp templates/ping.queue.template ~/.bifrost/queue/ping.queue
+
+description = "Simple health/ping responder"
+timeout_secs = 5
+
+[commands]
+hello = ["echo", "pong"]
+date  = ["date"]

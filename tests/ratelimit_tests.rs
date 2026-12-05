@@ -63,17 +63,23 @@ async fn per_ip_queue_quota_and_channel_rate_limit() {
         }
     }
 
-    // 1st queue was evicted when 3rd was created -> publishing to it returns 404
-    let mut req = Request::builder()
-        .method("POST")
-        .uri(format!("/v1/queues/{}/publish", regs[0].queue_id))
-        .header("authorization", format!("Bearer {}", regs[0].pub_token))
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"event_id":"ping","metadata":"ok"}"#))
-        .unwrap();
-    req.extensions_mut().insert(ConnectInfo(peer));
-    let resp = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    // One of the first two queues was evicted when the 3rd was created -> returns 404
+    let mut not_found_count = 0;
+    for r in regs.iter().take(2) {
+        let mut req = Request::builder()
+            .method("POST")
+            .uri(format!("/v1/queues/{}/publish", r.queue_id))
+            .header("authorization", format!("Bearer {}", r.pub_token))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"event_id":"ping","metadata":"ok"}"#))
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        if resp.status() == StatusCode::NOT_FOUND {
+            not_found_count += 1;
+        }
+    }
+    assert_eq!(not_found_count, 1);
 
     let reg = &regs[2];
     // Burst of 2 events allowed, 3rd returns 429

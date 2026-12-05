@@ -1,15 +1,16 @@
 use crate::backoff::Backoff;
-use crate::config::SubscriberConfig;
+use crate::config::{list_active_queue_handlers, load_queue_handler, SubscriberConfig};
 use crate::protocol::{
     validate_event_id, validate_metadata, validate_queue_id, WsClientMessage, WsServerMessage,
 };
 use crate::tls::build_client_tls_config;
 use anyhow::{Context, Result};
 use futures_util::{SinkExt, StreamExt};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch, Semaphore};
@@ -36,6 +37,53 @@ fn resolve_handler(cfg: &SubscriberConfig, event_id: &str) -> Option<PathBuf> {
         return Some(p.clone());
     }
     cfg.default_handler.clone()
+}
+
+fn fmt_hms_ms() -> String {
+    let dur = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = dur.as_secs() % 86_400;
+    let ms = dur.subsec_millis();
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60,
+        ms
+    )
+}
+
+fn append_event_log(
+    path: Option<&PathBuf>,
+    event_id: &str,
+    metadata: &str,
+    exit_code: i32,
+    stdout: &str,
+    stderr: &str,
+) {
+    let Some(p) = path else { return };
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    else {
+        return;
+    };
+    let ts = fmt_hms_ms();
+    let _ = writeln!(
+        f,
+        "CYAN|[{ts}] ◀ RECEIVED event={event_id} cmd=\"{}\"",
+        metadata.trim()
+    );
+    if exit_code == 0 {
+        let _ = writeln!(f, "GREEN|[{ts}] ▶ RESPONDED exit=0");
+    } else {
+        let _ = writeln!(f, "RED|[{ts}] ▶ BLOCKED exit={exit_code}");
+    }
+    for line in stdout.lines().chain(stderr.lines()) {
+        let _ = writeln!(f, "DIM|  │ {line}");
+    }
 }
 
 fn truncate_utf8(bytes: &[u8], max_bytes: usize) -> String {
@@ -77,16 +125,63 @@ pub async fn execute_handler(
         );
     }
 
-    let Some(exe) = resolve_handler(cfg, event_id) else {
+    let (exe, extra_args, timeout_override): (PathBuf, Vec<String>, Option<u64>) = if let Some(p) =
+        resolve_handler(cfg, event_id)
+    {
+        (p, Vec::new(), None)
+    } else if let Some(qcfg) = load_queue_handler(event_id) {
+        if !qcfg.commands.is_empty() {
+            let key = metadata.trim();
+            let Some(argv) = qcfg.commands.get(key) else {
+                let allowed: Vec<&str> = qcfg.commands.keys().map(String::as_str).collect();
+                return (
+                    126,
+                    String::new(),
+                    format!(
+                        "Blocked: '{key}' is not allowed in {event_id}.queue (allowed: {})",
+                        allowed.join(", ")
+                    ),
+                    false,
+                );
+            };
+            if argv.is_empty() {
+                return (
+                    126,
+                    String::new(),
+                    format!("Invalid empty command argv for '{key}' in {event_id}.queue"),
+                    false,
+                );
+            }
+            (
+                PathBuf::from(&argv[0]),
+                argv[1..].to_vec(),
+                qcfg.timeout_secs,
+            )
+        } else if let Some(script) = qcfg.script {
+            (script, Vec::new(), qcfg.timeout_secs)
+        } else {
+            return (
+                127,
+                String::new(),
+                format!("No script or commands configured in {event_id}.queue"),
+                false,
+            );
+        }
+    } else {
         return (
-            127,
-            String::new(),
-            format!("No allowlisted handler for event '{event_id}'"),
-            false,
-        );
+                127,
+                String::new(),
+                format!(
+                    "No allowlisted handler for event '{event_id}' (add ~/.bifrost/queue/{event_id}.queue or pass -H)"
+                ),
+                false,
+            );
     };
 
     let mut cmd = Command::new(&exe);
+    if !extra_args.is_empty() {
+        cmd.args(&extra_args);
+    }
     cmd.kill_on_drop(true);
     if cfg.env_clear {
         cmd.env_clear();
@@ -127,7 +222,7 @@ pub async fn execute_handler(
     let stderr_pipe = child.stderr.take();
     let max_out = cfg.max_output_bytes;
 
-    let timeout = Duration::from_secs(cfg.timeout_secs.max(1));
+    let timeout = Duration::from_secs(timeout_override.unwrap_or(cfg.timeout_secs).max(1));
     let fut = async {
         let (out_bytes, err_bytes, status_res) = tokio::join!(
             read_capped(stdout_pipe, max_out),
@@ -161,6 +256,14 @@ pub async fn run_subscriber_with_shutdown(
     validate_queue_id(&cfg.queue_id)?;
     if cfg.sub_token.is_empty() {
         anyhow::bail!("sub_token is required");
+    }
+
+    let active_queues = list_active_queue_handlers();
+    if !active_queues.is_empty() {
+        tracing::info!(
+            "Auto-discovered ~/.bifrost/queue handlers: {}",
+            active_queues.join(", ")
+        );
     }
 
     let ws_url = to_ws_url(&cfg.broker_url, &cfg.queue_id)?;
@@ -252,6 +355,15 @@ pub async fn run_subscriber_with_shutdown(
                                                 published_at,
                                                 reply_expected,
                                             ).await;
+
+                                            append_event_log(
+                                                cfg_c.event_log.as_ref(),
+                                                &event_id,
+                                                &metadata,
+                                                exit_code,
+                                                &stdout,
+                                                &stderr,
+                                            );
 
                                             if reply_expected {
                                                 let _ = out_c.send(Outgoing::Json(WsClientMessage::Response {

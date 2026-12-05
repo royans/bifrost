@@ -139,6 +139,8 @@ enum Commands {
         #[arg(long)]
         timeout_secs: Option<u64>,
         #[arg(long)]
+        event_log: Option<PathBuf>,
+        #[arg(long)]
         save: bool,
         #[arg(long)]
         ca_cert: Option<PathBuf>,
@@ -330,8 +332,9 @@ async fn main() -> Result<()> {
                 };
                 println!("\n--- Subscriber Setup (run on your subscriber device) ---");
                 println!("git clone https://github.com/royans/bifrost.git && cd bifrost && cargo install --path .");
+                println!("mkdir -p ~/.bifrost/queue && cp templates/command.queue.template ~/.bifrost/queue/command.queue");
                 println!(
-                    "BIFROST_SUB_TOKEN=\"{}\" bifrost sub{} -q {} -H ping=./examples/handler.sh --save",
+                    "BIFROST_SUB_TOKEN=\"{}\" bifrost sub{} -q {} --save",
                     resp.sub_token, broker_flag, resp.queue_id
                 );
                 println!("(Secrets & config are saved to ~/.bifrost/subscriber.toml; future runs only need: bifrost sub)");
@@ -439,6 +442,7 @@ async fn main() -> Result<()> {
             handlers,
             default_handler,
             timeout_secs,
+            event_log,
             save,
             ca_cert,
             verify_tls,
@@ -469,6 +473,9 @@ async fn main() -> Result<()> {
             }
             if let Some(ts) = timeout_secs {
                 cfg.timeout_secs = ts;
+            }
+            if event_log.is_some() {
+                cfg.event_log = event_log;
             }
             if ca_cert.is_some() {
                 cfg.ca_cert = ca_cert;

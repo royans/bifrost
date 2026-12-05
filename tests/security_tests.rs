@@ -176,3 +176,38 @@ async fn subscriber_caps_large_stdout_without_oom() {
     assert!(stdout.len() <= 1040);
     assert!(stdout.ends_with("...[truncated]"));
 }
+
+#[tokio::test]
+async fn queue_config_auto_discovery_and_template_isolation() {
+    let tmp = TempDir::new().unwrap();
+    std::env::set_var("BIFROST_HOME", tmp.path());
+    let qdir = tmp.path().join("queue");
+    fs::create_dir_all(&qdir).unwrap();
+
+    // .template file must NOT be active
+    fs::write(
+        qdir.join("ping.queue.template"),
+        "[commands]\nhello = [\"echo\", \"pong\"]\n",
+    )
+    .unwrap();
+    let cfg = SubscriberConfig::default();
+    let (code, _, _, _) = execute_handler(&cfg, "q_1", "evt_1", "ping", "hello", 0, true).await;
+    assert_eq!(code, 127);
+
+    // .queue file IS active and executes allowlisted commands directly
+    fs::write(
+        qdir.join("command.queue"),
+        "[commands]\nuname = [\"uname\", \"-s\"]\n",
+    )
+    .unwrap();
+    let (code, stdout, _, _) =
+        execute_handler(&cfg, "q_1", "evt_1", "command", "uname", 0, true).await;
+    assert_eq!(code, 0);
+    assert!(!stdout.trim().is_empty());
+
+    // Unlisted command in .queue is blocked with 126
+    let (code, _, stderr, _) =
+        execute_handler(&cfg, "q_1", "evt_1", "command", "rm -rf /", 0, true).await;
+    assert_eq!(code, 126);
+    assert!(stderr.contains("Blocked"));
+}
