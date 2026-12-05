@@ -133,6 +133,9 @@ pub async fn execute_handler(
         if !qcfg.commands.is_empty() {
             let key = metadata.trim();
             let Some(argv) = qcfg.commands.get(key) else {
+                if key == "ping" {
+                    return (0, "pong\n".into(), String::new(), false);
+                }
                 let allowed: Vec<&str> = qcfg.commands.keys().map(String::as_str).collect();
                 return (
                     126,

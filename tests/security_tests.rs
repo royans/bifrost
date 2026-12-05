@@ -205,6 +205,12 @@ async fn queue_config_auto_discovery_and_template_isolation() {
     assert_eq!(code, 0);
     assert!(!stdout.trim().is_empty());
 
+    // Built-in ping -> pong works even if not listed in [commands]
+    let (code, stdout, _, _) =
+        execute_handler(&cfg, "q_1", "evt_1", "command", "ping", 0, true).await;
+    assert_eq!(code, 0);
+    assert_eq!(stdout.trim(), "pong");
+
     // Unlisted command in .queue is blocked with 126
     let (code, _, stderr, _) =
         execute_handler(&cfg, "q_1", "evt_1", "command", "rm -rf /", 0, true).await;
