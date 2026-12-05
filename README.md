@@ -4,7 +4,7 @@ A lightweight, secure, multi-tenant **pub/sub command-bridge** in Rust that lets
 
 ## Simple Setup Guide
 
-By default, `bifrost` connects to **`https://bifrost.flagthis.com:9443`**, auto-generates/loads TLS certs in `~/.bifrost/tls/`, and saves your profiles in `~/.bifrost/`. You can override any default with `--broker` or `--port`.
+A **public broker is already running at `https://bifrost.flagthis.com:9443`** and is used by default — you do **not** need to host your own server to get started. All config, keys, and certs are stored locally in `~/.bifrost/`, and you can override the broker or port anytime with `--broker` / `--port`.
 
 ### 1. Install
 ```bash
@@ -64,7 +64,9 @@ bifrost pub ping "hello" -w
 - **Clean Local State**:
   - All config, keys, TLS certs, and persisted queue metadata live in `~/.bifrost/` with `0700`/`0600` permissions.
 
-## Running Your Own Broker
+## Running Your Own Broker (Optional)
+
+If you prefer to self-host instead of using the public broker at `https://bifrost.flagthis.com:9443`:
 
 ```bash
 # Start with defaults (0.0.0.0:9443, auto-generated TLS cert in ~/.bifrost/tls/):
