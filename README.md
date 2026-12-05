@@ -86,6 +86,9 @@ Or run the **all-in-one colored vertical split-screen demo** (auto-registers, st
   - Per-IP queue quotas (with IPv6 `/64` normalization), per-channel token-bucket rate limits, global queue caps, bounded offline buffers, and idle queue TTL eviction.
 - **Clean Local State**:
   - All config, keys, TLS certs, and persisted queue metadata live in `~/.bifrost/` with `0700`/`0600` permissions.
+  - `bifrost pub` and `bifrost sub` check once every 24 hours if a newer version is available on the broker (disable with `BIFROST_NO_UPDATE_CHECK=1`).
+- **Automatic 1:Many Broadcast**:
+  - Multiple subscribers on the same `queue_id` automatically receive `--async` events via fan-out (`--wait` is disallowed in multi-subscriber mode).
 
 ## Running Your Own Broker (Optional)
 
