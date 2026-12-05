@@ -57,6 +57,11 @@ Or run the **all-in-one colored vertical split-screen demo** (auto-registers, st
 ./examples/live-split-demo.sh
 ```
 
+Or try the **interactive limited remote shell** (type commands on the left pane and watch the subscriber execute them live on the right):
+```bash
+./examples/interactive-shell-demo.sh
+```
+
 ---
 
 ```text
