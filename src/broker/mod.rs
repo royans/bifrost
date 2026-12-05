@@ -69,6 +69,7 @@ impl BrokerState {
         let limiter = RateLimiter::new(
             config.http_requests_per_ip_per_min,
             config.registrations_per_ip_per_hour,
+            config.registrations_per_ip_per_min,
             config.events_per_channel_per_min,
             config.events_burst,
             config.max_ws_connections_per_ip,

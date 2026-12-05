@@ -83,6 +83,7 @@ impl TokenBucket {
 pub struct RateLimiter {
     http_per_ip: Mutex<HashMap<IpAddr, TokenBucket>>,
     reg_per_ip: Mutex<HashMap<IpAddr, TokenBucket>>,
+    reg_per_ip_min: Mutex<HashMap<IpAddr, TokenBucket>>,
     events_per_queue: Mutex<HashMap<String, TokenBucket>>,
     fanout_per_queue: Mutex<HashMap<String, TokenBucket>>,
     ws_per_ip: Mutex<HashMap<IpAddr, usize>>,
@@ -92,6 +93,8 @@ pub struct RateLimiter {
     http_refill: f64,
     reg_cap: f64,
     reg_refill: f64,
+    reg_min_cap: f64,
+    reg_min_refill: f64,
     event_cap: f64,
     event_refill: f64,
     fanout_cap: f64,
@@ -105,6 +108,7 @@ impl RateLimiter {
     pub fn new(
         http_per_min: u32,
         reg_per_hour: u32,
+        reg_per_min: u32,
         events_per_min: u32,
         events_burst: u32,
         max_ws_per_ip: usize,
@@ -114,6 +118,7 @@ impl RateLimiter {
         Self {
             http_per_ip: Mutex::new(HashMap::new()),
             reg_per_ip: Mutex::new(HashMap::new()),
+            reg_per_ip_min: Mutex::new(HashMap::new()),
             events_per_queue: Mutex::new(HashMap::new()),
             fanout_per_queue: Mutex::new(HashMap::new()),
             ws_per_ip: Mutex::new(HashMap::new()),
@@ -122,6 +127,8 @@ impl RateLimiter {
             http_refill: (http_per_min.max(1) as f64) / 60.0,
             reg_cap: reg_per_hour.max(1) as f64,
             reg_refill: (reg_per_hour.max(1) as f64) / 3600.0,
+            reg_min_cap: reg_per_min.max(1) as f64,
+            reg_min_refill: (reg_per_min.max(1) as f64) / 60.0,
             event_cap: events_burst.max(1) as f64,
             event_refill: (events_per_min.max(1) as f64) / 60.0,
             fanout_cap: fanout_per_min.max(1) as f64,
@@ -151,6 +158,25 @@ impl RateLimiter {
 
     pub fn allow_register(&self, ip: IpAddr) -> bool {
         let bucket_ip = normalize_ip_bucket(ip);
+        {
+            let mut min_map = self
+                .reg_per_ip_min
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !min_map.contains_key(&bucket_ip) && min_map.len() >= Self::MAX_IP_BUCKETS {
+                let now = Instant::now();
+                min_map.retain(|_, b| now.duration_since(b.last_refill) < Duration::from_secs(300));
+                if min_map.len() >= Self::MAX_IP_BUCKETS {
+                    return false;
+                }
+            }
+            let min_bucket = min_map
+                .entry(bucket_ip)
+                .or_insert_with(|| TokenBucket::new(self.reg_min_cap, self.reg_min_refill));
+            if !min_bucket.try_consume(1.0) {
+                return false;
+            }
+        }
         let mut map = self.reg_per_ip.lock().unwrap_or_else(|e| e.into_inner());
         if !map.contains_key(&bucket_ip) && map.len() >= Self::MAX_IP_BUCKETS {
             let now = Instant::now();
@@ -220,6 +246,10 @@ impl RateLimiter {
         self.reg_per_ip
             .lock()
             .unwrap()
+            .retain(|_, b| now.duration_since(b.last_refill) < max_idle);
+        self.reg_per_ip_min
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
             .retain(|_, b| now.duration_since(b.last_refill) < max_idle);
         self.events_per_queue
             .lock()
