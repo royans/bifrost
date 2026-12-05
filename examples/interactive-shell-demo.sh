@@ -29,10 +29,10 @@ find_bin() {
 }
 
 BIN="$(find_bin)"
-if [ -z "$BIN" ]; then
-    echo "Building bifrost..."
+if [ -z "$BIN" ] || ! "$BIN" sub --help 2>&1 | grep -q -- "--event-log" || [ "$REPO_DIR/src/main.rs" -nt "$BIN" ]; then
+    echo "Building up-to-date bifrost binary..."
     (cd "$REPO_DIR" && cargo build)
-    BIN="$(find_bin)"
+    BIN="$REPO_DIR/target/debug/bifrost"
 fi
 
 WORK_DIR="$(mktemp -d)"
@@ -64,9 +64,27 @@ cp "$REPO_DIR/templates/command.queue.template" "$BIFROST_HOME/queue/command.que
 
 printf 'MAGENTA|[%s] ● SUBSCRIBER connecting (%s)\n' "$(date '+%H:%M:%S.%3N')" "$QID" >> "$SUB_LOG"
 printf 'CYAN|[%s] ● CONFIG ~/.bifrost/queue/command.queue\n' "$(date '+%H:%M:%S.%3N')" >> "$SUB_LOG"
-BIFROST_SUB_TOKEN="$SUB_TOK" "$BIN" sub -b "$BROKER_URL" -q "$QID" --event-log "$SUB_LOG" >/dev/null 2>&1 &
+BIFROST_SUB_TOKEN="$SUB_TOK" "$BIN" sub -b "$BROKER_URL" -q "$QID" --event-log "$SUB_LOG" >"$WORK_DIR/sub.err" 2>&1 &
 SUB_PID=$!
-sleep 1.5
+
+CONNECTED=0
+for _ in $(seq 1 25); do
+    if ! kill -0 "$SUB_PID" 2>/dev/null; then
+        echo "Error: subscriber exited unexpectedly:" >&2
+        cat "$WORK_DIR/sub.err" >&2
+        exit 1
+    fi
+    if grep -q "Subscriber connected" "$WORK_DIR/sub.err" 2>/dev/null; then
+        CONNECTED=1
+        break
+    fi
+    sleep 0.2
+done
+if [ "$CONNECTED" -ne 1 ]; then
+    echo "Error: subscriber did not connect in time:" >&2
+    cat "$WORK_DIR/sub.err" >&2
+    exit 1
+fi
 printf 'GREEN|[%s] ● ONLINE listening...\n' "$(date '+%H:%M:%S.%3N')" >> "$SUB_LOG"
 
 python3 /dev/fd/3 "$BIN" "$BROKER_URL" "$QID" "$PUB_TOK" "$SUB_LOG" 3<<'PY'
